@@ -6,83 +6,174 @@ local render = require("smark.render")
 
 local M = {}
 
----Check if the cursor is currently inside of a list block. If it is, then
----return the items below concerning the current list block.
+---The two readers below are declared ahead of their caller because Lua resolves
+---them as upvalues.
+
+---Read the list item whose rows contain `row`, and those rows with it. An item
+---starts at the nearest marker at or above `row` and runs down to the first row
+---that cannot belong to it, so a row that is itself a continuation line still
+---finds the item it belongs to.
 ---
----@return TextBlockBounds|nil list_block_bounds Boundaries of containing list
----block, nil if cursor not in list block
----@return ListItem[] list_block Array of list items detected inside the list
----block, including a separating empty line item at the start if appropriate
----(such an item is inserted if it is necessary to secure empty space between a
----preceding non-list paragraph)
----@return string[] source_lines Array of strings representing the original
----block content, line by line
----@return LiCursorCoords li_cursor_coords The current cursor coordinates,
----specified semantically relative to the list items. An empty table if cursor
----is not inside a list block.
----@return boolean to_put_separator_at_start A flag that will be set to true if
----the line preceding the list block is a normal paragraph and an empty
----separator line should be added above the list block to separate the two.
----@return boolean to_put_separator_at_end A similar flag to above, but for the
----line immediately following the list block.
----@return QuoteContext ctx The quote block the list block was read through.
----Pass it to cursor.to_absolute_cursor_coords and buffer.draw_list_items.
-function M.get_list_block_around_cursor()
-	local cursor_row, cursor_col = table.unpack(vim.api.nvim_win_get_cursor(0))
-	local cursor_coords = { row = cursor_row, col = cursor_col }
-	local ctx = quote.at_cursor(cursor_coords.row, cursor_coords.col)
-	local li, item_bounds, item_source_lines, original_preamble_len = M.scan_text_around_line(cursor_coords.row, ctx)
+---IMPORTANT: The returned list item is not yet fully defined. Its indent rules
+---are whatever the line itself said, so nothing is known about the levels above
+---it, and `position_number` is unset until `format.fix` has run over the whole
+---block.
+---
+---@param ctx QuoteContext
+---@param row integer 1-indexed row number to read from
+---@return ListItem|nil li nil when `row` is not inside a list item
+---@return integer upper First row of the item
+---@return integer lower Last row of the item
+---@return string[] source_lines The item's rows, exactly as read
+---@return integer preamble_len Characters before the content on `row`, as read
+local function read_item_around(ctx, row)
+	local buf_line_count = vim.api.nvim_buf_line_count(0)
+	local raw_line = M.read_row(ctx, row)
+	if raw_line == nil then
+		return nil
+	end
+
+	local li, content_line, cursor_line_preamble_len = parse.pattern_match_line(raw_line)
+	if li == nil and parse.line_confirmed_not_in_li(content_line, cursor_line_preamble_len) then
+		return nil
+	end
+
+	local upper = row
+	local source_lines = { raw_line }
+	local content = { content_line }
 
 	if li == nil then
-		return nil, {}, {}, {}, false, false, ctx
-	end
+		for marker_row = row - 1, 1, -1 do
+			local row_above = M.read_row(ctx, marker_row)
+			if row_above == nil then
+				return nil
+			end
 
-	local bounds = { upper = item_bounds.upper, lower = item_bounds.lower }
-	local block = { li }
-	local source_lines = item_source_lines
-	local to_put_separator_at_start = false
-	local to_put_separator_at_end = false
+			local marker, continuation, preamble_len_above = parse.pattern_match_line(row_above)
+			if parse.line_confirmed_not_in_li(continuation, preamble_len_above) then
+				return nil
+			end
 
-	while bounds.upper > 1 do
-		li, item_bounds, item_source_lines = M.scan_text_around_line(bounds.upper - 1, ctx)
+			table.insert(content, 1, continuation)
+			table.insert(source_lines, 1, row_above)
+
+			if marker ~= nil then
+				li = marker
+				upper = marker_row
+				break
+			end
+		end
 
 		if li == nil then
-			if item_source_lines[#item_source_lines] ~= "" then
-				to_put_separator_at_start = true
-			end
+			return nil
+		end
+	end
+
+	local lower = row
+	for continuation_row = row + 1, buf_line_count do
+		local row_below = M.read_row(ctx, continuation_row)
+		if row_below == nil then
 			break
 		end
 
-		bounds.upper = item_bounds.upper
-		table.insert(block, 1, li)
-		for i, line in ipairs(item_source_lines) do
-			table.insert(source_lines, i, line)
-		end
-	end
-
-	local buf_line_count = vim.api.nvim_buf_line_count(0)
-	while bounds.lower < buf_line_count do
-		li, item_bounds, item_source_lines = M.scan_text_around_line(bounds.lower + 1, ctx)
-
-		if li == nil then
-			if item_source_lines[1] ~= "" then
-				to_put_separator_at_end = true
-			end
+		local marker, continuation, continuation_preamble_len = parse.pattern_match_line(row_below)
+		if marker ~= nil or parse.line_confirmed_not_in_li(continuation, continuation_preamble_len) then
 			break
 		end
 
-		bounds.lower = item_bounds.lower
-		table.insert(block, li)
-		for i = 1, #item_source_lines do
-			table.insert(source_lines, item_source_lines[i])
+		table.insert(content, continuation)
+		table.insert(source_lines, row_below)
+		lower = continuation_row
+	end
+
+	li.content = content
+
+	return li, upper, lower, source_lines, cursor_line_preamble_len
+end
+
+---Whether a row is there at all and carries text. That is what tells the writer
+---a blank separator row is needed between the block and whatever adjoins it.
+---@param ctx QuoteContext
+---@param row integer
+---@return boolean
+local function row_is_non_blank(ctx, row)
+	local text = M.read_row(ctx, row)
+	return text ~= nil and text ~= ""
+end
+
+---Check if the cursor is currently inside of a list block. If it is, then read
+---the block it belongs to.
+---
+---@return ListBlock|nil nil if the cursor is not inside a list block
+function M.read_list_block_at_cursor()
+	local cursor_row, cursor_col = table.unpack(vim.api.nvim_win_get_cursor(0))
+	local ctx = quote.at_cursor(cursor_row, cursor_col)
+	local li, upper, lower, source_lines, preamble_len = read_item_around(ctx, cursor_row)
+
+	if li == nil then
+		return nil
+	end
+
+	local list_block = {
+		bounds = { upper = upper, lower = lower },
+		block = { li },
+		source_lines = source_lines,
+		ctx = ctx,
+		separator_above = false,
+		separator_below = false,
+	}
+
+	while upper > 1 do
+		local prev_li, prev_upper, _, prev_source_lines = read_item_around(ctx, upper - 1)
+		if prev_li == nil then
+			break
+		end
+
+		upper = prev_upper
+		table.insert(list_block.block, 1, prev_li)
+		for i, line in ipairs(prev_source_lines) do
+			table.insert(list_block.source_lines, i, line)
 		end
 	end
 
-	local li_cursor_coords = cursor.to_li_cursor_coords(cursor_coords, block, bounds, ctx)
+	while lower < vim.api.nvim_buf_line_count(0) do
+		local next_li, _, next_lower, next_source_lines = read_item_around(ctx, lower + 1)
+		if next_li == nil then
+			break
+		end
 
-	format.fix(block, li_cursor_coords, original_preamble_len)
+		lower = next_lower
+		table.insert(list_block.block, next_li)
+		for _, line in ipairs(next_source_lines) do
+			table.insert(list_block.source_lines, line)
+		end
+	end
 
-	return bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx
+	list_block.bounds.upper = upper
+	list_block.bounds.lower = lower
+	list_block.separator_above = row_is_non_blank(ctx, upper - 1)
+	list_block.separator_below = row_is_non_blank(ctx, lower + 1)
+
+	list_block.cursor = cursor.to_li_cursor_coords(list_block, { row = cursor_row, col = cursor_col })
+	format.fix(list_block.block, list_block.cursor, preamble_len)
+
+	return list_block
+end
+
+---Render the list block back into the buffer, and report the row the cursor
+---should land on afterwards.
+---
+---@param list_block ListBlock
+---@param new_line_at_cursor? boolean Set to true if the mutation has already
+---generated a new row at the cursor, so the writer inserts it rather than
+---editing a row that was already there.
+---@return integer row
+function M.write_list_block(list_block, new_line_at_cursor)
+	local cursor_row = cursor.to_absolute_row(list_block)
+	local edit = render.compute_edit(list_block, cursor_row, new_line_at_cursor)
+	render.write_edit(edit, list_block)
+
+	return list_block.bounds.upper + edit.cursor_row - 1
 end
 
 ---The text the list layer reads for a row, or nil when the row ends the block.
@@ -100,150 +191,12 @@ function M.read_row(ctx, row)
 		return nil
 	end
 
-	local quote_line = ctx.line(row)
+	local quote_line = quote.quote_line(row)
 	if quote_line == nil or quote_line.level ~= ctx.level then
 		return nil
 	end
 
 	return quote_line.inner
-end
-
----Scan current buffer (0) text around the given line number, and if this text
----is part of a list item, parse the list item and return, along with bounds
----and other info.
----
----IMPORTANT: Note that the returned list item will not yet be fully defined,
----since we are not yet fully certain about the indent rules of the list item
----(e.g. we do not know if the list item is preceded by a parent level with a
----certain indent rule)
----
----@param line_num integer 1-indexed line number to scan from
----@param ctx QuoteContext
----@return ListItem|nil li Nil if line is not inside list item
----@return TextBlockBounds block_bounds Bounds of the text contiguous from line
----number line_num (until at either end there is an empty line or the start of
----a list item). This is well-defined regardless of whether that block of text
----qualifies as a list item or not.
----@return string[] source_lines Original buffer text representing the lines
----of the contiguous block of text.
----@return integer original_preamble_len The original number of characters
----before the content begins on line_num. This is always well-defined.
-function M.scan_text_around_line(line_num, ctx)
-	local buf_line_count = vim.api.nvim_buf_line_count(0)
-	local bounds = { upper = line_num, lower = line_num }
-	local raw_line = M.read_row(ctx, line_num)
-
-	if raw_line == nil then
-		return nil, bounds, { "" }, 0
-	end
-
-	local li_shell, content_line, cursor_line_preamble_len = parse.pattern_match_line(raw_line)
-
-	if li_shell == nil and parse.line_confirmed_not_in_li(content_line, cursor_line_preamble_len) then
-		return nil, bounds, { raw_line }, cursor_line_preamble_len
-	end
-
-	local li = li_shell
-	local content = { content_line }
-	local source_lines = { raw_line }
-	local current_line_preamble_len = 0
-
-	if li == nil then
-		for current_lnum = line_num - 1, 1, -1 do
-			raw_line = M.read_row(ctx, current_lnum)
-
-			if raw_line == nil then
-				bounds.upper = current_lnum + 1
-				break
-			end
-
-			li_shell, content_line, current_line_preamble_len = parse.pattern_match_line(raw_line)
-
-			if parse.line_confirmed_not_in_li(content_line, current_line_preamble_len) then
-				bounds.upper = current_lnum + 1
-				break
-			end
-
-			table.insert(content, 1, content_line)
-			table.insert(source_lines, 1, raw_line)
-
-			if li_shell ~= nil then
-				li = li_shell
-				bounds.upper = current_lnum
-				break
-			end
-		end
-	end
-
-	for current_lnum = line_num + 1, buf_line_count do
-		raw_line = M.read_row(ctx, current_lnum)
-
-		if raw_line == nil then
-			bounds.lower = current_lnum - 1
-			break
-		end
-
-		li_shell, content_line, current_line_preamble_len = parse.pattern_match_line(raw_line)
-
-		if parse.line_confirmed_not_in_li(content_line, current_line_preamble_len) or li_shell ~= nil then
-			bounds.lower = current_lnum - 1
-			break
-		end
-
-		table.insert(content, content_line)
-		table.insert(source_lines, raw_line)
-
-		if current_lnum == buf_line_count then
-			bounds.lower = current_lnum
-		end
-	end
-
-	if li == nil then
-		return nil, bounds, source_lines, cursor_line_preamble_len
-	end
-
-	li.content = content
-
-	return li, bounds, source_lines, cursor_line_preamble_len
-end
-
----Write the list block back to the buffer.
----
----@param block ListItem[] List block to draw to buffer
----@param source_lines string[] Array containing original text contents of
----list block
----@param bounds TextBlockBounds Bounds on list block
----@param cursor_row integer Absolute row of the cursor, before the edit
----@param to_put_separator_at_start boolean Set to true if an empty line should
----be inserted at the beginning to separate the list block from other contents
----above.
----@param to_put_separator_at_end boolean Similar to above, but for the end.
----@param new_line_at_cursor boolean Set to true if new line has explicitly
----been generated at the cursor
----@param ctx QuoteContext Quote block the list block belongs to.
----@return integer cursor_row Absolute row of the cursor after the edit
-function M.draw_list_items(
-	block,
-	source_lines,
-	bounds,
-	cursor_row,
-	to_put_separator_at_start,
-	to_put_separator_at_end,
-	new_line_at_cursor,
-	ctx
-)
-	local edit = render.compute_drawn_block(
-		block,
-		bounds,
-		cursor_row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		new_line_at_cursor
-	)
-
-	render.write_edit(edit, bounds, source_lines, ctx)
-
-	return bounds.upper + edit.cursor_row - 1
 end
 
 return M

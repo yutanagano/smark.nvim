@@ -1,12 +1,74 @@
 local buffer = require("smark.buffer")
 local config = require("smark.config")
-local cursor = require("smark.cursor")
 local list_manipulation = require("smark.list_manipulation")
 local quote = require("smark.quote")
 local operator = require("smark.operator")
 
 local M = {}
 local callback = {}
+
+---Hand the keys back to Neovim to handle, for when smark has no business doing
+---the job itself.
+---@param keys string
+local function feedkeys(keys)
+	vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "ni", false)
+end
+
+---Write the block and leave the cursor on the item it was on. Only the insert
+---mode callbacks and `o` do this: normal mode leaves the cursor where Neovim
+---puts it.
+---@param list_block ListBlock
+---@param new_line_at_cursor? boolean
+local function write_and_keep_cursor(list_block, new_line_at_cursor)
+	local row = buffer.write_list_block(list_block, new_line_at_cursor)
+	vim.api.nvim_win_set_cursor(0, { row, quote.to_buffer_col(list_block.ctx, list_block.cursor.col) })
+end
+
+---Continue a quote line rather than starting a list item, for the callbacks that
+---fire outside a list block.
+---
+---@param honour_col boolean Split at the cursor's column, rather than at the end
+---of the row. Insert mode honours it so that splitting a line from inside its own
+---quote prefix splits there; `o` does not, because it opens a fresh line below.
+---@param start_insert? boolean Leave insert mode behind, as `o` does. Must happen
+---before the cursor moves, or the position gets clamped to the last character.
+---@return boolean handled False when the row is not inside a quote block
+local function continue_quote(honour_col, start_insert)
+	local row, col = table.unpack(vim.api.nvim_win_get_cursor(0))
+	local handled, cursor_pos = quote.continue_quote_line(row, honour_col and col or nil)
+
+	if not handled then
+		return false
+	end
+
+	if start_insert then
+		vim.cmd("startinsert!")
+	end
+
+	vim.api.nvim_win_set_cursor(0, cursor_pos)
+	return true
+end
+
+---Arm a visual-mode operator when the selection starts inside a list block, and
+---fall back to Neovim's own operator otherwise.
+---@param operator_name string
+---@param fallback? string
+---@return string|nil
+local function arm_visual_operator(operator_name, fallback)
+	local list_block = buffer.read_list_block_at_cursor()
+
+	if list_block == nil then
+		return fallback
+	end
+
+	local anchor_row = vim.fn.getpos("v")[2]
+	if anchor_row < list_block.bounds.upper or anchor_row > list_block.bounds.lower then
+		return fallback
+	end
+
+	vim.opt.operatorfunc = string.format("v:lua.require'smark.operator'.%s", operator_name)
+	return "g@"
+end
 
 function M.setup(opts)
 	opts = config.resolve(opts)
@@ -58,374 +120,184 @@ function M.setup(opts)
 end
 
 function callback.insert_newline()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
-		local row, col = unpack(vim.api.nvim_win_get_cursor(0))
-		local handled, cursor_pos = quote.continue_quote_line(row, col)
-		if handled then
-			vim.api.nvim_win_set_cursor(0, cursor_pos)
-			return
+	if list_block == nil then
+		if not continue_quote(true) then
+			feedkeys("<CR>")
 		end
-
-		local newline = vim.api.nvim_replace_termcodes("<CR>", true, false, true)
-		vim.api.nvim_feedkeys(newline, "ni", false)
 		return
 	end
 
-	local new_line_at_cursor = list_manipulation.apply_insert_newline(block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	local written_row = buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		new_line_at_cursor,
-		ctx
-	)
-	vim.api.nvim_win_set_cursor(0, { written_row, cursor_coords.col })
+	local new_line_at_cursor = list_manipulation.apply_insert_newline(list_block.block, list_block.cursor)
+	write_and_keep_cursor(list_block, new_line_at_cursor)
 end
 
 function callback.insert_indent()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
-		local ctrl_t = vim.api.nvim_replace_termcodes("<C-t>", true, false, true)
-		vim.api.nvim_feedkeys(ctrl_t, "ni", false)
+	if list_block == nil then
+		feedkeys("<C-t>")
 		return
 	end
 
-	list_manipulation.apply_indent(block, li_cursor_coords.list_index, li_cursor_coords.list_index, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	local written_row = buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
+	list_manipulation.apply_indent(
+		list_block.block,
+		list_block.cursor.list_index,
+		list_block.cursor.list_index,
+		list_block.cursor
 	)
-	vim.api.nvim_win_set_cursor(0, { written_row, cursor_coords.col })
+	write_and_keep_cursor(list_block)
 end
 
 function callback.insert_unindent()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
-		local ctrl_d = vim.api.nvim_replace_termcodes("<C-d>", true, false, true)
-		vim.api.nvim_feedkeys(ctrl_d, "ni", false)
+	if list_block == nil then
+		feedkeys("<C-d>")
 		return
 	end
 
-	list_manipulation.apply_unindent(block, li_cursor_coords.list_index, li_cursor_coords.list_index, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	local written_row = buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
+	list_manipulation.apply_unindent(
+		list_block.block,
+		list_block.cursor.list_index,
+		list_block.cursor.list_index,
+		list_block.cursor
 	)
-	vim.api.nvim_win_set_cursor(0, { written_row, cursor_coords.col })
+	write_and_keep_cursor(list_block)
 end
 
 function callback.normal_indent()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
-		local indent = vim.api.nvim_replace_termcodes(string.format("%d>>", vim.v.count1), true, false, true)
-		vim.api.nvim_feedkeys(indent, "ni", false)
+	if list_block == nil then
+		feedkeys(string.format("%d>>", vim.v.count1))
 		return
 	end
 
-	local start_index = li_cursor_coords.list_index
-	local end_index = math.min(#block, start_index + vim.v.count1 - 1)
+	local start_index = list_block.cursor.list_index
+	local end_index = math.min(#list_block.block, start_index + vim.v.count1 - 1)
 
-	list_manipulation.apply_indent(block, start_index, end_index)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
-	)
+	list_manipulation.apply_indent(list_block.block, start_index, end_index)
+	buffer.write_list_block(list_block)
 end
 
 function callback.normal_unindent()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
-		local unindent = vim.api.nvim_replace_termcodes(string.format("%d<<", vim.v.count1), true, false, true)
-		vim.api.nvim_feedkeys(unindent, "ni", false)
+	if list_block == nil then
+		feedkeys(string.format("%d<<", vim.v.count1))
 		return
 	end
 
-	local start_index = li_cursor_coords.list_index
-	local end_index = math.min(#block, start_index + vim.v.count1 - 1)
+	local start_index = list_block.cursor.list_index
+	local end_index = math.min(#list_block.block, start_index + vim.v.count1 - 1)
 
-	list_manipulation.apply_unindent(block, start_index, end_index)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
-	)
+	list_manipulation.apply_unindent(list_block.block, start_index, end_index)
+	buffer.write_list_block(list_block)
 end
 
 function callback.normal_indent_op()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
+	if list_block == nil then
 		return ">"
 	end
 
-	operator.set_pending_block({
-		bounds = bounds,
-		block = block,
-		source_lines = source_lines,
-		li_cursor_coords = li_cursor_coords,
-		to_put_separator_at_start = to_put_separator_at_start,
-		to_put_separator_at_end = to_put_separator_at_end,
-		ctx = ctx,
-	})
-
+	operator.set_pending(list_block)
 	vim.opt.operatorfunc = "v:lua.require'smark.operator'.normal_indent"
 	return "g@"
 end
 
 function callback.normal_unindent_op()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
+	if list_block == nil then
 		return "<"
 	end
 
-	operator.set_pending_block({
-		bounds = bounds,
-		block = block,
-		source_lines = source_lines,
-		li_cursor_coords = li_cursor_coords,
-		to_put_separator_at_start = to_put_separator_at_start,
-		to_put_separator_at_end = to_put_separator_at_end,
-		ctx = ctx,
-	})
-
+	operator.set_pending(list_block)
 	vim.opt.operatorfunc = "v:lua.require'smark.operator'.normal_unindent"
 	return "g@"
 end
 
 function callback.normal_o()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
-		local row = vim.api.nvim_win_get_cursor(0)[1]
-		local handled, cursor_pos = quote.continue_quote_line(row)
-		if handled then
-			vim.cmd("startinsert!")
-			vim.api.nvim_win_set_cursor(0, cursor_pos)
-			return
+	if list_block == nil then
+		if not continue_quote(false, true) then
+			feedkeys("o")
 		end
-
-		vim.api.nvim_feedkeys("o", "ni", false)
 		return
 	end
 
-	list_manipulation.apply_normal_o(block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	local written_row = buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		true,
-		ctx
-	)
-	vim.api.nvim_win_set_cursor(0, { written_row, cursor_coords.col })
+	list_manipulation.apply_normal_o(list_block.block, list_block.cursor)
+	write_and_keep_cursor(list_block, true)
 	vim.cmd("startinsert!")
 end
 
 function callback.normal_format()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
+	if list_block == nil then
 		quote.canonicalize_wide_block(vim.api.nvim_win_get_cursor(0)[1])
 		return
 	end
 
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
-	)
+	buffer.write_list_block(list_block)
 end
 
 function callback.normal_ordered()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
+	if list_block == nil then
 		return
 	end
 
-	list_manipulation.normal_toggle_ordered(block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
-	)
+	list_manipulation.normal_toggle_ordered(list_block.block, list_block.cursor)
+	buffer.write_list_block(list_block)
 end
 
 function callback.normal_completion()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
+	if list_block == nil then
 		return
 	end
 
-	list_manipulation.normal_toggle_completion(block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
-	)
+	list_manipulation.normal_toggle_completion(list_block.block, list_block.cursor)
+	buffer.write_list_block(list_block)
 end
 
 function callback.normal_task()
-	local bounds, block, source_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, ctx =
-		buffer.get_list_block_around_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
 
-	if bounds == nil then
+	if list_block == nil then
 		return
 	end
 
-	list_manipulation.normal_toggle_task(block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, block, bounds, ctx)
-
-	buffer.draw_list_items(
-		block,
-		source_lines,
-		bounds,
-		cursor_coords.row,
-		to_put_separator_at_start,
-		to_put_separator_at_end,
-		false,
-		ctx
-	)
+	list_manipulation.normal_toggle_task(list_block.block, list_block.cursor)
+	buffer.write_list_block(list_block)
 end
 
 function callback.visual_indent()
-	local bounds = buffer.get_list_block_around_cursor()
-	local highlight_bound_row = vim.fn.getpos("v")[2]
-
-	if bounds == nil or highlight_bound_row < bounds.upper or highlight_bound_row > bounds.lower then
-		return ">"
-	end
-
-	vim.opt.operatorfunc = "v:lua.require'smark.operator'.visual_indent"
-	return "g@"
+	return arm_visual_operator("visual_indent", ">")
 end
 
 function callback.visual_unindent()
-	local bounds = buffer.get_list_block_around_cursor()
-	local highlight_bound_row = vim.fn.getpos("v")[2]
-
-	if bounds == nil or highlight_bound_row < bounds.upper or highlight_bound_row > bounds.lower then
-		return "<"
-	end
-
-	vim.opt.operatorfunc = "v:lua.require'smark.operator'.visual_unindent"
-	return "g@"
+	return arm_visual_operator("visual_unindent", "<")
 end
 
 function callback.visual_ordered()
-	local bounds = buffer.get_list_block_around_cursor()
-	local highlight_bound_row = vim.fn.getpos("v")[2]
-
-	if bounds == nil or highlight_bound_row < bounds.upper or highlight_bound_row > bounds.lower then
-		return
-	end
-
-	vim.opt.operatorfunc = "v:lua.require'smark.operator'.visual_toggle_ordered"
-	return "g@"
+	return arm_visual_operator("visual_toggle_ordered")
 end
 
 function callback.visual_completion()
-	local bounds = buffer.get_list_block_around_cursor()
-	local highlight_bound_row = vim.fn.getpos("v")[2]
-
-	if bounds == nil or highlight_bound_row < bounds.upper or highlight_bound_row > bounds.lower then
-		return
-	end
-
-	vim.opt.operatorfunc = "v:lua.require'smark.operator'.visual_toggle_completion"
-	return "g@"
+	return arm_visual_operator("visual_toggle_completion")
 end
 
 function callback.visual_task()
-	local bounds = buffer.get_list_block_around_cursor()
-	local highlight_bound_row = vim.fn.getpos("v")[2]
-
-	if bounds == nil or highlight_bound_row < bounds.upper or highlight_bound_row > bounds.lower then
-		return
-	end
-
-	vim.opt.operatorfunc = "v:lua.require'smark.operator'.visual_toggle_task"
-	return "g@"
+	return arm_visual_operator("visual_toggle_task")
 end
 
 return M

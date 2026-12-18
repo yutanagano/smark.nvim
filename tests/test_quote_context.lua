@@ -30,13 +30,12 @@ local function context_for(lines, cursor_row, cursor_col)
 				local ctx = quote.at_cursor(%d, %d)
 				local rows = {}
 				for row = ctx.upper, ctx.lower do
-					local quote_line = ctx.line(row)
+					local quote_line = quote.quote_line(row)
 					rows[#rows + 1] = { quote_line.level, quote_line.inner }
 				end
 				return {
 					indent = ctx.indent,
 					level = ctx.level,
-					cursor_level = ctx.cursor_level,
 					rows = rows,
 				}
 			end)()
@@ -113,18 +112,6 @@ T["levels_left_of"]["counts only the levels the cursor has passed"] = function()
 	eq(result, { 0, 1, 1, 2, 2, 0, 1 })
 end
 
-T["cursor_level"] = new_set()
-
-T["cursor_level"]["honours the column while level ignores it"] = function()
-	local at_col_2 = context_for({ "> > foo" }, 1, 2)
-	local at_col_4 = context_for({ "> > foo" }, 1, 4)
-
-	eq(at_col_2.level, 2)
-	eq(at_col_2.cursor_level, 1)
-	eq(at_col_4.level, 2)
-	eq(at_col_4.cursor_level, 2)
-end
-
 T["indent"] = new_set()
 
 T["indent"]["comes from the first row of the block, block-wide"] = function()
@@ -145,7 +132,7 @@ T["outside_a_quote_block"]["gives a level-0 context over the whole buffer"] = fu
 		(function()
 			local quote = require("smark.quote")
 			local ctx = quote.at_cursor(1, 0)
-			return { upper = ctx.upper, lower = ctx.lower, indent = ctx.indent, level = ctx.level, cursor_level = ctx.cursor_level }
+			return { upper = ctx.upper, lower = ctx.lower, indent = ctx.indent, level = ctx.level }
 		end)()
 	]])
 
@@ -153,7 +140,6 @@ T["outside_a_quote_block"]["gives a level-0 context over the whole buffer"] = fu
 	eq(ctx.lower, 3)
 	eq(ctx.indent, 0)
 	eq(ctx.level, 0)
-	eq(ctx.cursor_level, 0)
 end
 
 T["outside_a_quote_block"]["reads plain lines verbatim, quote lines included"] = function()
@@ -172,11 +158,11 @@ T["outside_a_quote_block"]["never reports nil for any row in the buffer"] = func
 			local ctx = quote.at_cursor(1, 0)
 			local nils = 0
 			for row = 1, 3 do
-				if ctx.line(row) == nil then
+				if quote.quote_line(row) == nil then
 					nils = nils + 1
 				end
 			end
-			return { nils = nils, past_end = ctx.line(4) == nil }
+			return { nils = nils, past_end = quote.quote_line(4) == nil }
 		end)()
 	]])
 

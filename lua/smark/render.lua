@@ -5,24 +5,13 @@ local M = {}
 
 ---Render the list block as the edit that puts it back into the buffer.
 ---
----@param block ListItem[] List block to draw to buffer
----@param bounds TextBlockBounds Bounds on list block
+---@param list_block ListBlock
 ---@param cursor_row integer Absolute row of the cursor, before the edit
----@param to_put_separator_at_start boolean Set to true if an empty line should
----be inserted at the beginning to separate the list block from other contents
----above.
----@param to_put_separator_at_end boolean Similar to above, but for the end.
----@param new_line_at_cursor boolean Set to true if new line has explicitly
+---@param new_line_at_cursor? boolean Set to true if new line has explicitly
 ---been generated at the cursor
 ---@return TextEdit edit
-function M.compute_drawn_block(
-	block,
-	bounds,
-	cursor_row,
-	to_put_separator_at_start,
-	to_put_separator_at_end,
-	new_line_at_cursor
-)
+function M.compute_edit(list_block, cursor_row, new_line_at_cursor)
+	local bounds = list_block.bounds
 	local edit = {
 		upper = bounds.upper,
 		lines = {},
@@ -30,14 +19,14 @@ function M.compute_drawn_block(
 		cursor_row = cursor_row - bounds.upper + 1,
 	}
 
-	if to_put_separator_at_start then
+	if list_block.separator_above then
 		table.insert(edit.lines, "")
 		table.insert(edit.insert_rows, 1)
 		edit.cursor_row = edit.cursor_row + 1
 	end
 
 	local preceding_item_type = list_item.li_type.EMPTY
-	for _, li in ipairs(block) do
+	for _, li in ipairs(list_block.block) do
 		local current_item_type = list_item.get_list_type(li)
 
 		if
@@ -60,7 +49,7 @@ function M.compute_drawn_block(
 		preceding_item_type = current_item_type
 	end
 
-	if to_put_separator_at_end then
+	if list_block.separator_below then
 		table.insert(edit.lines, "")
 		table.insert(edit.insert_rows, #edit.lines)
 	end
@@ -77,14 +66,17 @@ end
 ---block is rewritten row by row, touching only the rows that actually changed.
 ---
 ---@param edit TextEdit
----@param bounds TextBlockBounds Bounds of the list block
----@param source_lines string[] Original buffer text of the list block
----@param ctx QuoteContext
-function M.write_edit(edit, bounds, source_lines, ctx)
+---@param list_block ListBlock The block the edit replaces
+function M.write_edit(edit, list_block)
+	local bounds = list_block.bounds
+	local ctx = list_block.ctx
+
 	if ctx.level ~= 0 then
 		vim.api.nvim_buf_set_lines(0, ctx.upper - 1, ctx.lower, false, quote.render_quote_block(ctx, edit, bounds))
 		return
 	end
+
+	local source_lines = list_block.source_lines
 
 	if #edit.lines == #source_lines then
 		for line_index, s in ipairs(edit.lines) do
@@ -96,22 +88,24 @@ function M.write_edit(edit, bounds, source_lines, ctx)
 		return
 	end
 
-	table.sort(edit.insert_rows, function(a, b)
-		return a > b
-	end)
-	local read_time_line_index = 1
+	-- A new row is inserted ahead of the row that now follows it; an edited one
+	-- replaces the row it came from.
+	local is_new = {}
+	for _, row in ipairs(edit.insert_rows) do
+		is_new[row] = true
+	end
 
+	local source_index = 1
 	for i, s in ipairs(edit.lines) do
 		local absolute_ln = bounds.upper + i - 1
 
-		if i == edit.insert_rows[#edit.insert_rows] then
+		if is_new[i] then
 			vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln - 1, true, { s })
-			table.remove(edit.insert_rows)
 		else
-			if source_lines[read_time_line_index] ~= s then
+			if source_lines[source_index] ~= s then
 				vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln, true, { s })
 			end
-			read_time_line_index = read_time_line_index + 1
+			source_index = source_index + 1
 		end
 	end
 end

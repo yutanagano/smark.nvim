@@ -19,9 +19,7 @@ function M.at_cursor(cursor_row, cursor_col)
 			lower = vim.api.nvim_buf_line_count(0),
 			indent = 0,
 			level = 0,
-			cursor_level = 0,
 			cursor_prefix_len = 0,
-			line = M.quote_line,
 		}
 	end
 
@@ -33,9 +31,7 @@ function M.at_cursor(cursor_row, cursor_col)
 		lower = lower,
 		indent = M.block_indent(upper),
 		level = cursor_level,
-		cursor_level = cursor_col == nil and cursor_level or M.levels_left_of(cursor_raw, cursor_col),
 		cursor_prefix_len = #cursor_raw - #M.strip_levels(cursor_raw, cursor_level),
-		line = M.quote_line,
 	}
 end
 
@@ -103,19 +99,34 @@ end
 ---@param edit TextEdit
 ---@param bounds TextBlockBounds Bounds of the list block inside the quote block
 ---@return string[] lines
+---Re-emit a run of buffer rows canonicalised at their own level, behind the
+---block's indent.
+---
+---Declared ahead of its callers because Lua resolves it as an upvalue.
+---@param indent string
+---@param upper integer
+---@param lower integer
+---@return string[]
+local function canonicalize_rows(indent, upper, lower)
+	local rows = {}
+
+	for row = upper, lower do
+		rows[#rows + 1] = indent .. M.canonicalize_line(M.get_buffer_line(row))
+	end
+
+	return rows
+end
+
 function M.render_quote_block(ctx, edit, bounds)
 	local indent = string.rep(" ", ctx.indent)
 	local prefix = M.canonical_prefix(ctx.level)
-	local lines = {}
+	local lines = canonicalize_rows(indent, ctx.upper, bounds.upper - 1)
 
-	for row = ctx.upper, bounds.upper - 1 do
-		lines[#lines + 1] = indent .. M.canonicalize_line(M.get_buffer_line(row))
-	end
 	for _, s in ipairs(edit.lines) do
 		lines[#lines + 1] = indent .. prefix .. s
 	end
-	for row = bounds.lower + 1, ctx.lower do
-		lines[#lines + 1] = indent .. M.canonicalize_line(M.get_buffer_line(row))
+	for _, row in ipairs(canonicalize_rows(indent, bounds.lower + 1, ctx.lower)) do
+		lines[#lines + 1] = row
 	end
 
 	return lines
@@ -175,12 +186,7 @@ function M.canonicalize_wide_block(cursor_row)
 	end
 
 	local indent = string.rep(" ", M.block_indent(wide_upper))
-	local final_lines = {}
-	for row = wide_upper, wide_lower do
-		final_lines[#final_lines + 1] = indent .. M.canonicalize_line(M.get_buffer_line(row))
-	end
-
-	vim.api.nvim_buf_set_lines(0, wide_upper - 1, wide_lower, false, final_lines)
+	vim.api.nvim_buf_set_lines(0, wide_upper - 1, wide_lower, false, canonicalize_rows(indent, wide_upper, wide_lower))
 end
 
 ---The contiguous run of quote lines (quote level >= 1) containing the cursor

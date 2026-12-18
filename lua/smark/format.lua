@@ -236,63 +236,42 @@ end
 ---Looks through the tree for any task items with children, and ensures that
 ---its own completion status reflects that of its children (as a set). For
 ---example, if a task item is marked as complete but some of its children are
----marked incomplete, then mark the parent item as incomplete. The sanitisation
----process is done from the leaves of the tree first, then makes its way
----towards the root level, so that any changes in completion status are
----propagated correctly. This function modifies block in place. Undefined
----behaviour if called on a block whose indent info is not yet fixed.
+---marked incomplete, then mark the parent item as incomplete. This function
+---modifies block in place. Undefined behaviour if called on a block whose
+---indent info is not yet fixed.
+---
+---Walking the block backwards settles every item before the items that contain
+---it, because in document order a parent always precedes its children. Leaves
+---need no special treatment: with no task descendants to find, they are left as
+---they are.
 ---
 ---@param block ListItem[]
 function M.sanitise_completion_statuses(block)
-	local task_block = {}
-	for li_index, li in ipairs(block) do
+	for li_index = #block, 1, -1 do
+		local li = block[li_index]
+
 		if li.is_task then
-			table.insert(task_block, {
-				li_index = li_index,
-				ilevel = #li.indent_rules,
-			})
-		end
-	end
+			local ilevel = #li.indent_rules
+			local task_children_found = false
+			local incomplete_child_found = false
 
-	if #task_block == 0 then
-		return
-	end
+			for child_index = li_index + 1, #block do
+				local child_li = block[child_index]
 
-	table.sort(task_block, function(a, b)
-		return a.ilevel < b.ilevel
-	end)
+				if #child_li.indent_rules <= ilevel then
+					break
+				end
 
-	local task_leaf_level = task_block[#task_block].ilevel
-	while #task_block > 0 and task_block[#task_block].ilevel == task_leaf_level do
-		table.remove(task_block)
-	end
-
-	while #task_block > 0 do
-		local task_li_spec = table.remove(task_block)
-		local parent_li = block[task_li_spec.li_index]
-		local task_children_found = false
-		local incomplete_child_found = false
-
-		for li_index = task_li_spec.li_index + 1, #block do
-			local child_li = block[li_index]
-
-			if #child_li.indent_rules <= task_li_spec.ilevel then
-				break
-			end
-
-			if child_li.is_task then
-				task_children_found = true
-				if not child_li.is_completed then
-					incomplete_child_found = true
+				if child_li.is_task then
+					task_children_found = true
+					if not child_li.is_completed then
+						incomplete_child_found = true
+					end
 				end
 			end
-		end
 
-		if task_children_found then
-			if incomplete_child_found then
-				parent_li.is_completed = false
-			else
-				parent_li.is_completed = true
+			if task_children_found then
+				li.is_completed = not incomplete_child_found
 			end
 		end
 	end

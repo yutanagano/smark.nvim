@@ -42,7 +42,6 @@ function M.pattern_match_line(text)
 		},
 		is_task = is_task,
 		is_completed = is_completed,
-		index = 1,
 	}
 
 	return list_item_shell, content_line, original_preamble_len

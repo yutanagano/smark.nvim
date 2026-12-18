@@ -16,7 +16,7 @@ Prettier-style Markdown lists in `markdown` / `text` buffers.
 - Tabs for indentation, following the existing files.
 - Formatted with `stylua` at its default settings; there is no `.stylua.toml`.
 - Type annotations on functions via LuaLS `---@` comments. Every shared class
-  (`ListItem`, `IndentRule`, `TextBlockBounds`, `CursorCoords`,
+  (`ListBlock`, `ListItem`, `IndentRule`, `TextBlockBounds`, `CursorCoords`,
   `LiCursorCoords`, `QuoteLine`, `QuoteContext`, `TextEdit`) is declared in
   `lua/smark/types.lua`, which holds annotations only and is required by nobody.
 - Name functions after the direction they move data:
@@ -24,12 +24,12 @@ Prettier-style Markdown lists in `markdown` / `text` buffers.
   - `render_` / `write_` — model → buffer
   - `apply_` / `toggle_` — mutate the model in place
   - `to_` / `from_` — convert between representations
-- Shared vocabulary for the list layer: `block` (the list block, an array of
-  `ListItem`), `bounds` (`TextBlockBounds` for the whole block), `item_bounds`
-  (the bounds of one scanned item), `source_lines` (buffer text as read) and
-  `edit` (a `TextEdit`, the model rendered back to a replacement range).
-  Prefer these over `li_block`, `li_array`, `li_bounds`, `read_time_lines`,
-  `write_time_lines` and `drawn_lines`, which are retired.
+- Shared vocabulary for the list layer: `list_block` (the `ListBlock` record,
+  the unit of work), `block` (the array of `ListItem`s inside it), `bounds`
+  (`TextBlockBounds` for the whole block), `source_lines` (buffer text as read)
+  and `edit` (a `TextEdit`, the model rendered back to a replacement range).
+  Prefer these over `li_block`, `li_array`, `li_bounds`, `item_bounds`,
+  `read_time_lines`, `write_time_lines` and `drawn_lines`, which are retired.
 
 ## The two layers
 
@@ -44,9 +44,11 @@ other:
   `buffer.read_row` and knows nothing about quotes.
 
 `buffer.read_row` owns the policy of where a block ends: only rows at the
-cursor's own quote level belong to it. The handoff between the two is a
-`TextEdit`, computed by `render.compute_drawn_block` and written by
-`buffer.write_edit`.
+cursor's own quote level belong to it. The list layer's unit of work is a
+`ListBlock`, produced by `buffer.read_list_block_at_cursor`, mutated in place by
+a `list_manipulation` function, and written back by
+`buffer.write_list_block`. The handoff between the two layers is a `TextEdit`,
+computed by `render.compute_edit` and written by `render.write_edit`.
 
 No module drives another through a closure; a module receives data and returns
 values.

@@ -1,5 +1,24 @@
 local M = {}
 
+---Width of an item's own marker: its indent, its number, and the marker
+---character. Stops short of the space that separates the marker from the
+---content, which is why a child's nested indent comes out the same whether its
+---parent is a task item or not.
+---
+---Declared ahead of its callers because Lua resolves it as an upvalue.
+---@param li ListItem
+---@return integer
+local function marker_width(li)
+	local indent_rule = li.indent_rules[#li.indent_rules]
+	local marker_len = 1
+
+	if indent_rule.is_ordered then
+		marker_len = string.len(tostring(li.position_number)) + 1
+	end
+
+	return indent_rule.num_spaces + marker_len
+end
+
 ---@param li ListItem
 ---@return integer preamble_len Number of characters until start of contents
 function M.get_preamble_length(li)
@@ -7,31 +26,17 @@ function M.get_preamble_length(li)
 		return 0
 	end
 
-	local marker_len, buffer_len
-
-	if li.indent_rules[#li.indent_rules].is_ordered then
-		marker_len = string.len(tostring(li.position_number)) + 1
-	else
-		marker_len = 1
-	end
-
-	if li.is_task then
-		buffer_len = 5
-	else
-		buffer_len = 1
-	end
-
-	return li.indent_rules[#li.indent_rules].num_spaces + marker_len + buffer_len
+	return marker_width(li) + (li.is_task and 5 or 1)
 end
 
 ---@param li ListItem
 ---@return integer ispaces The number of spaces required to be at the indent level corresponding to li's child
 function M.get_nested_indent_spaces(li)
-	if li.is_task and #li.indent_rules > 0 then
-		return M.get_preamble_length(li) - 4 -- ignore the task marker element
+	if #li.indent_rules == 0 then
+		return 0
 	end
 
-	return M.get_preamble_length(li)
+	return marker_width(li) + 1
 end
 
 ---@param li ListItem
@@ -95,21 +100,40 @@ function M.get_empty_like(li)
 	}
 end
 
+---Characters of the cursor's own content line that lie to the left of the
+---cursor, or nil when the cursor sits in the item's marker rather than in its
+---content. A cursor in the marker takes the whole line with it: the marker it
+---was standing on is not what is being split.
+---
+---Declared ahead of its callers because Lua resolves it as an upvalue.
+---@param li ListItem
+---@param li_cursor_coords LiCursorCoords
+---@return integer|nil
+local function split_offset(li, li_cursor_coords)
+	if li_cursor_coords.col <= M.get_preamble_length(li) then
+		return nil
+	end
+
+	return li_cursor_coords.col - M.get_preamble_length(li)
+end
+
 ---@param li ListItem
 ---@param li_cursor_coords LiCursorCoords
 ---@return string[] content_after_cursor The portion of li's content that lies after the cursor
 function M.get_content_after_cursor(li, li_cursor_coords)
-	local preamble_len = M.get_preamble_length(li)
 	local content_after_cursor = { table.unpack(li.content, li_cursor_coords.content_lnum + 1, #li.content) }
 
-	local content_on_cursor_line = li.content[li_cursor_coords.content_lnum]
-	if li_cursor_coords.col > preamble_len then
-		local col_relative_to_content = li_cursor_coords.col - preamble_len + 1
-		content_on_cursor_line = string.sub(content_on_cursor_line, col_relative_to_content)
+	local cursor_line = li.content[li_cursor_coords.content_lnum]
+	local offset = split_offset(li, li_cursor_coords)
+
+	if offset ~= nil then
+		cursor_line = string.sub(cursor_line, offset + 1)
 	end
 
-	if content_on_cursor_line ~= "" then
-		table.insert(content_after_cursor, 1, content_on_cursor_line)
+	-- A cursor at the very end of its line leaves an empty remainder, which is
+	-- the same as no remainder at all.
+	if cursor_line ~= "" then
+		table.insert(content_after_cursor, 1, cursor_line)
 	end
 
 	if #content_after_cursor == 0 then
@@ -125,14 +149,11 @@ end
 ---@param li ListItem
 ---@param li_cursor_coords LiCursorCoords
 function M.truncate_content_at_cursor(li, li_cursor_coords)
-	local preamble_len = M.get_preamble_length(li)
 	local content_before_cursor = { table.unpack(li.content, 1, li_cursor_coords.content_lnum - 1) }
 
-	local content_on_cursor_line = li.content[li_cursor_coords.content_lnum]
-	if li_cursor_coords.col > preamble_len then
-		local col_relative_to_content = li_cursor_coords.col - preamble_len
-		content_on_cursor_line = string.sub(content_on_cursor_line, 1, col_relative_to_content)
-		table.insert(content_before_cursor, content_on_cursor_line)
+	local offset = split_offset(li, li_cursor_coords)
+	if offset ~= nil then
+		table.insert(content_before_cursor, string.sub(li.content[li_cursor_coords.content_lnum], 1, offset))
 	end
 
 	if #content_before_cursor == 0 then

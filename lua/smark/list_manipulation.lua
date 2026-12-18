@@ -3,6 +3,47 @@ local format = require("smark.format")
 
 local M = {}
 
+---The contiguous run of items that are at least as deeply indented as the item
+---at `index`; `index` itself is always in it. Only a *shallower* item ends the
+---run, so any immediately deeper items come along too.
+---
+---Declared ahead of its callers because Lua resolves it as an upvalue.
+---@param block ListItem[]
+---@param index integer
+---@return integer start
+---@return integer stop
+local function not_shallower_range(block, index)
+	local ilevel = #block[index].indent_rules
+	local start = index
+	local stop = index
+
+	while start > 1 and #block[start - 1].indent_rules >= ilevel do
+		start = start - 1
+	end
+	while stop < #block and #block[stop + 1].indent_rules >= ilevel do
+		stop = stop + 1
+	end
+
+	return start, stop
+end
+
+---The contiguous run of items strictly deeper than `ilevel`, starting just after
+---`after_index`. Empty when the item there has nothing below it.
+---@param block ListItem[]
+---@param after_index integer
+---@param ilevel integer
+---@return integer start
+---@return integer stop
+local function deeper_range(block, after_index, ilevel)
+	local stop = after_index
+
+	while stop < #block and #block[stop + 1].indent_rules > ilevel do
+		stop = stop + 1
+	end
+
+	return after_index + 1, stop
+end
+
 ---Edit block, ispec_array and li_cursor_coords in place to reflect the
 ---entry of <CR> in insert mode at the specified cursor coordinates. Only call
 ---this function after fixing format.
@@ -171,14 +212,17 @@ function M.apply_unindent(block, start_index, end_index, li_cursor_coords)
 	end
 
 	local original_end_index_ilevel = #block[end_index].indent_rules
-	for li_index = start_index, #block do
-		local current_li = block[li_index]
+	-- Items below the selection are unindented too, but only while they stay
+	-- strictly deeper than the last selected item, so that the whole block never
+	-- loses its final indent level.
+	local deeper_start, deeper_stop = deeper_range(block, end_index, math.max(1, original_end_index_ilevel))
 
-		if li_index > end_index and #current_li.indent_rules <= math.max(1, original_end_index_ilevel) then
-			break
-		end
+	for li_index = start_index, end_index do
+		table.remove(block[li_index].indent_rules)
+	end
 
-		table.remove(current_li.indent_rules)
+	for li_index = deeper_start, deeper_stop do
+		table.remove(block[li_index].indent_rules)
 	end
 
 	format.fix_numbering(block, li_cursor_coords)
@@ -198,42 +242,15 @@ end
 function M.normal_toggle_ordered(block, li_cursor_coords)
 	local cursor_li = block[li_cursor_coords.list_index]
 	local cursor_ilevel = #cursor_li.indent_rules
-	local cursor_ordered = cursor_li.indent_rules[cursor_ilevel].is_ordered
+	local target_ordered = not cursor_li.indent_rules[cursor_ilevel].is_ordered
+	local start_index, stop_index = not_shallower_range(block, li_cursor_coords.list_index)
 
-	local upper_bound, lower_bound
-
-	for li_index = li_cursor_coords.list_index, 1, -1 do
-		local current_li = block[li_index]
-		if #current_li.indent_rules < cursor_ilevel then
-			upper_bound = li_index + 1
-			break
-		else
-			current_li.indent_rules[cursor_ilevel].is_ordered = not cursor_ordered
-			if li_index == 1 then
-				upper_bound = 1
-			end
-		end
-	end
-
-	if li_cursor_coords.list_index == #block then
-		lower_bound = #block
-	else
-		for li_index = li_cursor_coords.list_index + 1, #block do
-			local current_li = block[li_index]
-			if #current_li.indent_rules < cursor_ilevel then
-				lower_bound = li_index - 1
-				break
-			else
-				current_li.indent_rules[cursor_ilevel].is_ordered = not cursor_ordered
-				if li_index == #block then
-					lower_bound = #block
-				end
-			end
-		end
+	for li_index = start_index, stop_index do
+		block[li_index].indent_rules[cursor_ilevel].is_ordered = target_ordered
 	end
 
 	format.fix_numbering(block)
-	format.propagate_indent_rules(block, upper_bound + 1, lower_bound)
+	format.propagate_indent_rules(block, start_index + 1, stop_index)
 end
 
 ---For a given region within a list block, toggle whether the list element type
@@ -258,15 +275,9 @@ function M.visual_toggle_ordered(block, start_index, end_index, li_cursor_coords
 
 		current_li.indent_rules[current_ilevel].is_ordered = target_ordered_status
 
-		for subtree_index = li_index + 1, #block do
-			local subtree_li = block[subtree_index]
-			local subtree_ilevel = #subtree_li.indent_rules
-
-			if subtree_ilevel <= current_ilevel then
-				break
-			end
-
-			subtree_li.indent_rules[current_ilevel].is_ordered = target_ordered_status
+		local child_start, child_stop = deeper_range(block, li_index, current_ilevel)
+		for child_index = child_start, child_stop do
+			block[child_index].indent_rules[current_ilevel].is_ordered = target_ordered_status
 		end
 	end
 
@@ -294,12 +305,9 @@ function M.normal_toggle_completion(block, li_cursor_coords)
 
 	cursor_li.is_completed = target_completion_status
 
-	for li_index = li_cursor_coords.list_index + 1, #block do
+	local child_start, child_stop = deeper_range(block, li_cursor_coords.list_index, cursor_ilevel)
+	for li_index = child_start, child_stop do
 		local child_li = block[li_index]
-
-		if #child_li.indent_rules <= cursor_ilevel then
-			break
-		end
 
 		if child_li.is_task then
 			child_li.is_completed = target_completion_status
@@ -342,12 +350,9 @@ function M.visual_toggle_completion(block, start_index, end_index, li_cursor_coo
 	end
 
 	if current_parent_task_li ~= nil then
-		for li_index = end_index + 1, #block do
+		local child_start, child_stop = deeper_range(block, end_index, #current_parent_task_li.indent_rules)
+		for li_index = child_start, child_stop do
 			local child_li = block[li_index]
-
-			if #child_li.indent_rules <= #current_parent_task_li.indent_rules then
-				break
-			end
 
 			if child_li.is_task then
 				child_li.is_completed = target_completion_status
@@ -371,24 +376,11 @@ function M.normal_toggle_task(block, li_cursor_coords)
 	local cursor_li = block[li_cursor_coords.list_index]
 	local cursor_ilevel = #cursor_li.indent_rules
 	local target_is_task_status = not cursor_li.is_task
+	local start_index, stop_index = not_shallower_range(block, li_cursor_coords.list_index)
 
-	for li_index = li_cursor_coords.list_index, 1, -1 do
-		local current_li = block[li_index]
-		if #current_li.indent_rules < cursor_ilevel then
-			break
-		elseif #current_li.indent_rules == cursor_ilevel then
-			current_li.is_task = target_is_task_status
-		end
-	end
-
-	if li_cursor_coords.list_index < #block then
-		for li_index = li_cursor_coords.list_index + 1, #block do
-			local current_li = block[li_index]
-			if #current_li.indent_rules < cursor_ilevel then
-				break
-			elseif #current_li.indent_rules == cursor_ilevel then
-				current_li.is_task = target_is_task_status
-			end
+	for li_index = start_index, stop_index do
+		if #block[li_index].indent_rules == cursor_ilevel then
+			block[li_index].is_task = target_is_task_status
 		end
 	end
 
