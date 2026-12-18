@@ -1,79 +1,129 @@
 local M = {}
 
----Build the scope through which the inner list logic sees the text around the
----cursor. Only rows of the contiguous wide quote block containing the cursor
----are in scope. Within it, a line whose quote level is at least the cursor's is
----seen with the cursor's level stripped; a shallower line lies outside the
----cursor's quote and reads as nil. Returns nil if the cursor line is not inside
----a quote block.
+---Build the quote context for the cursor. Every row is reported at its own
+---level and no shallower row is nilled out: deciding where a list block ends
+---belongs to the list layer, not to this one.
+---
+---A cursor row outside any quote block gets a level-0 context spanning the
+---whole buffer, so there is only ever one read path.
 ---
 ---@param cursor_row integer 1-indexed row number of the cursor
----@return TextScope|nil scope
-function M.get_scope(cursor_row)
+---@param cursor_col integer|nil 0-indexed column number of the cursor; nil
+---treats the cursor as sitting at the end of the line
+---@return QuoteContext ctx
+function M.at_cursor(cursor_row, cursor_col)
+	local upper, lower = M.wide_block_bounds(cursor_row)
+	if upper == nil then
+		return {
+			upper = 1,
+			lower = vim.api.nvim_buf_line_count(0),
+			indent = 0,
+			level = 0,
+			cursor_level = 0,
+			cursor_prefix_len = 0,
+			line = M.quote_line,
+		}
+	end
+
 	local cursor_raw = M.get_buffer_line(cursor_row)
-	if cursor_raw == nil then
-		return nil
-	end
-
 	local cursor_level = M.quote_level(cursor_raw)
-	if cursor_level == 0 then
-		return nil
-	end
-
-	local cursor_prefix_len = #cursor_raw - #M.strip_levels(cursor_raw, cursor_level)
-	local wide_upper, wide_lower = M.wide_block_bounds(cursor_row)
 
 	return {
-		get_line = function(row)
-			if row < wide_upper or row > wide_lower then
-				return nil
-			end
-			local raw = M.get_buffer_line(row)
-			if raw == nil then
-				return nil
-			end
-			if M.quote_level(raw) < cursor_level then
-				return nil
-			end
-			return M.strip_levels(raw, cursor_level)
-		end,
-		entry_col = function(col)
-			return math.max(col - cursor_prefix_len, 0)
-		end,
-		-- The cursor always lands on a drawn line, and every drawn line is
-		-- prefixed with the cursor-level canonical prefix on write.
-		exit_col = function(row, col)
-			return col + #M.canonical_prefix(cursor_level)
-		end,
-		write = function(
-			li_block_bounds,
-			read_time_lines,
-			write_time_lines,
-			new_line_numbers,
-			cursor_coords,
-			relative_cursor_line_num
-		)
-			local prefix = M.canonical_prefix(cursor_level)
-			local final_lines = {}
-
-			for row = wide_upper, li_block_bounds.upper - 1 do
-				final_lines[#final_lines + 1] = M.canonicalize_line(M.get_buffer_line(row), cursor_level)
-			end
-			for _, s in ipairs(write_time_lines) do
-				final_lines[#final_lines + 1] = prefix .. s
-			end
-			for row = li_block_bounds.lower + 1, wide_lower do
-				final_lines[#final_lines + 1] = M.canonicalize_line(M.get_buffer_line(row), cursor_level)
-			end
-
-			vim.api.nvim_buf_set_lines(0, wide_upper - 1, wide_lower, false, final_lines)
-			cursor_coords.row = li_block_bounds.upper - 1 + relative_cursor_line_num
-		end,
+		upper = upper,
+		lower = lower,
+		indent = M.block_indent(upper),
+		level = cursor_level,
+		cursor_level = cursor_col == nil and cursor_level or M.levels_left_of(cursor_raw, cursor_col),
+		cursor_prefix_len = #cursor_raw - #M.strip_levels(cursor_raw, cursor_level),
+		line = M.quote_line,
 	}
 end
 
+---Map a buffer column on the cursor row into the column space the list layer
+---reads and writes. The prefix consumed is the one the row actually has, which
+---is not necessarily the canonical width.
+---
+---@param ctx QuoteContext
+---@param col integer 0-indexed buffer column
+---@return integer col
+function M.to_inner_col(ctx, col)
+	return math.max(col - ctx.cursor_prefix_len, 0)
+end
+
+---Map a column in the list layer's space back into a buffer column. Every drawn
+---row is written as the block indent followed by the canonical prefix for the
+---block's level, so the row the cursor lands on makes no difference.
+---
+---@param ctx QuoteContext
+---@param col integer 0-indexed column in the list layer's space
+---@return integer col
+function M.to_buffer_col(ctx, col)
+	return col + ctx.indent + #M.canonical_prefix(ctx.level)
+end
+
+---The indent of the quote block whose first row is `upper`: its leading
+---whitespace run, counted permissively so a tab counts as one character. The
+---indent is block-wide, and is re-emitted as spaces rather than as typed.
+---
+---@param upper integer 1-indexed first row of the block
+---@return integer indent
+function M.block_indent(upper)
+	return #M.get_buffer_line(upper):match("^%s*")
+end
+
+---Number of quote levels lying entirely to the left of the cursor, so a cursor
+---inside a prefix sees only the levels it has passed.
+---
+---@param line string
+---@param col integer 0-indexed column number of the cursor
+---@return integer level
+function M.levels_left_of(line, col)
+	return M.quote_level(line:sub(1, col))
+end
+
+---Read one buffer row as its own quote level and the text inside it.
+---
+---@param row integer 1-indexed row number
+---@return QuoteLine|nil nil when the row is outside the buffer
+function M.quote_line(row)
+	local raw = M.get_buffer_line(row)
+	if raw == nil then
+		return nil
+	end
+	local level = M.quote_level(raw)
+	return { level = level, inner = M.strip_levels(raw, level) }
+end
+
+---Render a list block edit as the rows that replace the whole quote block. The
+---rows above and below the list block ride along, canonicalised at their own
+---level. `insert_rows` plays no part: this replaces the block in one call, so a
+---new row is not distinguished from an edited one.
+---
+---@param ctx QuoteContext
+---@param edit TextEdit
+---@param bounds TextBlockBounds Bounds of the list block inside the quote block
+---@return string[] lines
+function M.render_quote_block(ctx, edit, bounds)
+	local indent = string.rep(" ", ctx.indent)
+	local prefix = M.canonical_prefix(ctx.level)
+	local lines = {}
+
+	for row = ctx.upper, bounds.upper - 1 do
+		lines[#lines + 1] = indent .. M.canonicalize_line(M.get_buffer_line(row))
+	end
+	for _, s in ipairs(edit.lines) do
+		lines[#lines + 1] = indent .. prefix .. s
+	end
+	for row = bounds.lower + 1, ctx.lower do
+		lines[#lines + 1] = indent .. M.canonicalize_line(M.get_buffer_line(row))
+	end
+
+	return lines
+end
+
 ---Split a quote line at the cursor, or open a continuation line below it,
----keeping a canonical quote prefix on both resulting lines. The desired
+---keeping the block's indent and a canonical quote prefix on both resulting
+---lines. The desired
 ---cursor position is returned rather than applied, because setting the
 ---cursor while still in normal mode can clamp it to the last character.
 ---
@@ -84,13 +134,20 @@ end
 ---@return integer[]|nil cursor_pos Desired cursor position as {row, col}
 function M.continue_quote_line(row, col)
 	local line = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1]
-	local level = M.quote_level(line)
+	-- Only the levels the cursor has actually passed count here, so splitting a
+	-- line from inside its own prefix splits at that point instead of at the line's
+	-- full level. Nothing else is column-aware: list detection, canonicalisation
+	-- and indentation all work from the line.
+	local level = col == nil and M.quote_level(line) or M.levels_left_of(line, col)
 	if level == 0 then
 		return false
 	end
 
 	local content = M.strip_levels(line, level)
-	local prefix = M.canonical_prefix(level)
+	-- The block's indent leads the prefix, exactly as the list block writer emits
+	-- it. `level` being non-zero means the row is a quote row, so the bounds exist.
+	local block_upper = M.wide_block_bounds(row)
+	local prefix = string.rep(" ", M.block_indent(block_upper)) .. M.canonical_prefix(level)
 	local split
 	if col == nil then
 		split = #content
@@ -107,8 +164,8 @@ function M.continue_quote_line(row, col)
 end
 
 ---Canonicalise every line of the wide quote block containing the cursor row,
----re-emitting each at the cursor row's quote level per the K rule. Does
----nothing when the cursor row is not inside a quote block.
+---re-emitting each at its own quote level. Does nothing when the cursor row is
+---not inside a quote block.
 ---
 ---@param cursor_row integer 1-indexed row number of the cursor
 function M.canonicalize_wide_block(cursor_row)
@@ -117,10 +174,10 @@ function M.canonicalize_wide_block(cursor_row)
 		return
 	end
 
-	local cursor_level = M.quote_level(M.get_buffer_line(cursor_row))
+	local indent = string.rep(" ", M.block_indent(wide_upper))
 	local final_lines = {}
 	for row = wide_upper, wide_lower do
-		final_lines[#final_lines + 1] = M.canonicalize_line(M.get_buffer_line(row), cursor_level)
+		final_lines[#final_lines + 1] = indent .. M.canonicalize_line(M.get_buffer_line(row))
 	end
 
 	vim.api.nvim_buf_set_lines(0, wide_upper - 1, wide_lower, false, final_lines)
@@ -170,14 +227,13 @@ function M.get_buffer_line(row)
 	return vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1]
 end
 
----Canonicalise a line for rewriting inside a quote scope: strip up to k
----leading quote levels and re-emit them in canonical form.
+---Re-emit a line at its own quote level in canonical form. A row's level is
+---never capped to a neighbour's, so a more deeply quoted row keeps its depth.
 ---
 ---@param line string
----@param k integer Maximum number of quote levels to consider
 ---@return string
-function M.canonicalize_line(line, k)
-	local level = math.min(M.quote_level(line), k)
+function M.canonicalize_line(line)
+	local level = M.quote_level(line)
 	return M.canonical_prefix(level) .. M.strip_levels(line, level)
 end
 

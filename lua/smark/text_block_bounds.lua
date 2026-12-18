@@ -1,3 +1,0 @@
----@class TextBlockBounds
----@field upper integer 1-indexed upper bound line number
----@field lower integer 1-indexed lower bound line number

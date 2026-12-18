@@ -1,18 +1,3 @@
----@class ListItem
----@field indent_rules IndentRule[] Specs for each indentation level up until the current one.
----@field is_task boolean
----@field is_completed boolean True if task which is marked completed.
----@field position_number integer The number of the list item (relevant if ordered list).
----@field content string[] The text content of the list item. Each string in the array will be rendered on a new line.
-
----@class IndentRule
----@field is_ordered boolean
----@field num_spaces integer The number of spaces to indent to be at this indent level
-
-if table.unpack == nil then -- compatibility with older Lua
-	table.unpack = unpack
-end
-
 local M = {}
 
 ---@param li ListItem
@@ -104,17 +89,6 @@ function M.get_empty_like(li)
 	return {
 		indent_rules = indent_rules,
 		is_task = li.is_task,
-		is_completed = false,
-		position_number = 1,
-		content = { "" },
-	}
-end
-
----@return ListItem empty_line
-function M.get_empty()
-	return {
-		indent_rules = {},
-		is_task = false,
 		is_completed = false,
 		position_number = 1,
 		content = { "" },

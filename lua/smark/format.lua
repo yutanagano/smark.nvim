@@ -2,22 +2,42 @@ local list_item = require("smark.list_item")
 
 local M = {}
 
+---Shift the cursor past a list item's preamble, to be called after that item's
+---marker width has changed. A cursor that was inside the preamble does not move:
+---it was sitting on the marker, where the marker's new width is not where the
+---user meant to be.
+---
+---@param li_cursor_coords LiCursorCoords|nil Ignored when nil.
+---@param li ListItem
+---@param original_preamble_len integer|nil Preamble width before the change
+local function repair_preamble(li_cursor_coords, li, original_preamble_len)
+	if li_cursor_coords == nil or original_preamble_len == nil then
+		return
+	end
+
+	if li_cursor_coords.col < original_preamble_len then
+		return
+	end
+
+	li_cursor_coords.col = li_cursor_coords.col + list_item.get_preamble_length(li) - original_preamble_len
+end
+
 ---Mutate array of list items in place to enforce correct indentation and
 ---numbering. Optionally mutate cursor coordinates in place if supplied. Note
 ---that this function is called automatically whenever smark reads from the
 ---current buffer and generates a lua table representation of the list block.
 ---
----@param li_block ListItem[]
+---@param block ListItem[]
 ---@param li_cursor_coords? LiCursorCoords
 ---@param original_preamble_len? integer The number of characters before
 ---content on the cursor line at read time. If not supplied, then is computed
 ---assuming that the list item had no extra whitespace characters before the
 ---content, which is not necessarily the case at read time.
-function M.fix(li_block, li_cursor_coords, original_preamble_len)
+function M.fix(block, li_cursor_coords, original_preamble_len)
 	local index_counter = {}
 	local prev_original_num_spaces
 
-	for li_index, li in ipairs(li_block) do
+	for li_index, li in ipairs(block) do
 		if li_cursor_coords ~= nil and li_cursor_coords.list_index == li_index and original_preamble_len == nil then
 			original_preamble_len = list_item.get_preamble_length(li)
 		end
@@ -32,7 +52,7 @@ function M.fix(li_block, li_cursor_coords, original_preamble_len)
 			prev_original_num_spaces = li.indent_rules[1].num_spaces
 		else
 			local li_original_irules = li.indent_rules[#li.indent_rules]
-			local prev_li = li_block[li_index - 1]
+			local prev_li = block[li_index - 1]
 			local top_level_set = false
 
 			li.indent_rules = {}
@@ -89,12 +109,12 @@ end
 ---Only call this function _after_ fixing indentation, otherwise there will be
 ---undefined behaviour with respect to cursor position correction.
 ---
----@param li_block ListItem[]
+---@param block ListItem[]
 ---@param li_cursor_coords? LiCursorCoords
-function M.fix_numbering(li_block, li_cursor_coords)
+function M.fix_numbering(block, li_cursor_coords)
 	local index_counter = { 1 }
 
-	for li_index, li in ipairs(li_block) do
+	for li_index, li in ipairs(block) do
 		local current_ilevel = #li.indent_rules
 
 		if current_ilevel == 0 then
@@ -102,8 +122,8 @@ function M.fix_numbering(li_block, li_cursor_coords)
 		else
 			if
 				li_index > 1
-				and li_block[li_index - 1].indent_rules[current_ilevel] ~= nil
-				and li_block[li_index - 1].indent_rules[current_ilevel].is_ordered
+				and block[li_index - 1].indent_rules[current_ilevel] ~= nil
+				and block[li_index - 1].indent_rules[current_ilevel].is_ordered
 					~= li.indent_rules[current_ilevel].is_ordered
 			then
 				index_counter[current_ilevel] = 1
@@ -113,16 +133,9 @@ function M.fix_numbering(li_block, li_cursor_coords)
 				index_counter[current_ilevel] = 1
 			end
 
-			if li_cursor_coords ~= nil and li_cursor_coords.list_index == li_index then
-				local prev_preamble_len = list_item.get_preamble_length(li)
-				li.position_number = index_counter[current_ilevel]
-				if li_cursor_coords.col >= prev_preamble_len then
-					local new_preamble_len = list_item.get_preamble_length(li)
-					li_cursor_coords.col = li_cursor_coords.col + new_preamble_len - prev_preamble_len
-				end
-			else
-				li.position_number = index_counter[current_ilevel]
-			end
+			local prev_preamble_len = list_item.get_preamble_length(li)
+			li.position_number = index_counter[current_ilevel]
+			repair_preamble(li_cursor_coords, li, prev_preamble_len)
 
 			index_counter[current_ilevel] = index_counter[current_ilevel] + 1
 			index_counter[current_ilevel + 1] = 1
@@ -139,18 +152,18 @@ end
 ---item immediately preceding, is overridden to follow the spec in the item
 ---immediately following.
 ---
----@param li_block ListItem[]
+---@param block ListItem[]
 ---@param start_index integer
 ---@param end_index integer
 ---@param li_cursor_coords? LiCursorCoords
-function M.propagate_ordered_type(li_block, start_index, end_index, li_cursor_coords)
+function M.propagate_ordered_type(block, start_index, end_index, li_cursor_coords)
 	assert(start_index > 1, "ordered type propagation cannot be done for root")
 
 	---@type IndentRule[]
 	local reference_indent_rules = {}
 
 	for li_index = start_index - 1, 1, -1 do
-		local li = li_block[li_index]
+		local li = block[li_index]
 		if #li.indent_rules > #reference_indent_rules then
 			for indent_index = #reference_indent_rules + 1, #li.indent_rules do
 				table.insert(reference_indent_rules, {
@@ -161,8 +174,8 @@ function M.propagate_ordered_type(li_block, start_index, end_index, li_cursor_co
 		end
 	end
 
-	local preceding_li = li_block[start_index - 1]
-	local lookahead_li = li_block[end_index + 1]
+	local preceding_li = block[start_index - 1]
+	local lookahead_li = block[end_index + 1]
 	if lookahead_li ~= nil and #lookahead_li.indent_rules > #preceding_li.indent_rules then
 		for indent_index = #preceding_li.indent_rules + 1, #lookahead_li.indent_rules do
 			reference_indent_rules[indent_index] = {
@@ -173,12 +186,8 @@ function M.propagate_ordered_type(li_block, start_index, end_index, li_cursor_co
 	end
 
 	for li_index = start_index, end_index do
-		local current_li = li_block[li_index]
-		local original_preamble_len
-
-		if li_cursor_coords ~= nil and li_index == li_cursor_coords.list_index then
-			original_preamble_len = list_item.get_preamble_length(current_li)
-		end
+		local current_li = block[li_index]
+		local original_preamble_len = list_item.get_preamble_length(current_li)
 
 		for ilevel_index = 1, #current_li.indent_rules do
 			if reference_indent_rules[ilevel_index] ~= nil then
@@ -186,41 +195,29 @@ function M.propagate_ordered_type(li_block, start_index, end_index, li_cursor_co
 			end
 		end
 
-		if
-			li_cursor_coords ~= nil
-			and li_index == li_cursor_coords.list_index
-			and li_cursor_coords.col >= original_preamble_len
-		then
-			li_cursor_coords.col = li_cursor_coords.col
-				+ list_item.get_preamble_length(current_li)
-				- original_preamble_len
-		end
+		repair_preamble(li_cursor_coords, current_li, original_preamble_len)
 	end
 end
 
----Modifies li_block in place to reflect an incremental indent spec update for
+---Modifies block in place to reflect an incremental indent spec update for
 ---a particular range. The update is done by revising the indent rules of each
 ---item in the range based on the one directly preceding it. This is useful if
 ---any edits to part of the list block have caused re-numberings and subsequent
 ---changes to indentation specs downstream. li_cursor_coords is updated in
 ---place too if supplied.
 ---
----@param li_block ListItem[]
+---@param block ListItem[]
 ---@param start_index integer
 ---@param end_index integer
 ---@param li_cursor_coords? LiCursorCoords
-function M.propagate_indent_rules(li_block, start_index, end_index, li_cursor_coords)
+function M.propagate_indent_rules(block, start_index, end_index, li_cursor_coords)
 	for li_index = start_index, end_index do
-		local current_li = li_block[li_index]
+		local current_li = block[li_index]
 		local current_ilevel = #current_li.indent_rules
 
 		if current_ilevel > 0 then
-			local lookbehind_li = li_block[li_index - 1]
-			local original_preamble_len
-
-			if li_cursor_coords ~= nil and li_index == li_cursor_coords.list_index then
-				original_preamble_len = list_item.get_preamble_length(current_li)
-			end
+			local lookbehind_li = block[li_index - 1]
+			local original_preamble_len = list_item.get_preamble_length(current_li)
 
 			for ilevel_index = 1, current_ilevel do
 				if lookbehind_li.indent_rules[ilevel_index] ~= nil then
@@ -231,15 +228,7 @@ function M.propagate_indent_rules(li_block, start_index, end_index, li_cursor_co
 				end
 			end
 
-			if
-				li_cursor_coords ~= nil
-				and li_index == li_cursor_coords.list_index
-				and li_cursor_coords.col >= original_preamble_len
-			then
-				li_cursor_coords.col = li_cursor_coords.col
-					+ list_item.get_preamble_length(current_li)
-					- original_preamble_len
-			end
+			repair_preamble(li_cursor_coords, current_li, original_preamble_len)
 		end
 	end
 end
@@ -250,42 +239,42 @@ end
 ---marked incomplete, then mark the parent item as incomplete. The sanitisation
 ---process is done from the leaves of the tree first, then makes its way
 ---towards the root level, so that any changes in completion status are
----propagated correctly. This function modifies li_block in place. Undefined
----behaviour if called on a li_block whose indent info is not yet fixed.
+---propagated correctly. This function modifies block in place. Undefined
+---behaviour if called on a block whose indent info is not yet fixed.
 ---
----@param li_block ListItem[]
-function M.sanitise_completion_statuses(li_block)
-	local task_li_array = {}
-	for li_index, li in ipairs(li_block) do
+---@param block ListItem[]
+function M.sanitise_completion_statuses(block)
+	local task_block = {}
+	for li_index, li in ipairs(block) do
 		if li.is_task then
-			table.insert(task_li_array, {
+			table.insert(task_block, {
 				li_index = li_index,
 				ilevel = #li.indent_rules,
 			})
 		end
 	end
 
-	if #task_li_array == 0 then
+	if #task_block == 0 then
 		return
 	end
 
-	table.sort(task_li_array, function(a, b)
+	table.sort(task_block, function(a, b)
 		return a.ilevel < b.ilevel
 	end)
 
-	local task_leaf_level = task_li_array[#task_li_array].ilevel
-	while #task_li_array > 0 and task_li_array[#task_li_array].ilevel == task_leaf_level do
-		table.remove(task_li_array)
+	local task_leaf_level = task_block[#task_block].ilevel
+	while #task_block > 0 and task_block[#task_block].ilevel == task_leaf_level do
+		table.remove(task_block)
 	end
 
-	while #task_li_array > 0 do
-		local task_li_spec = table.remove(task_li_array)
-		local parent_li = li_block[task_li_spec.li_index]
+	while #task_block > 0 do
+		local task_li_spec = table.remove(task_block)
+		local parent_li = block[task_li_spec.li_index]
 		local task_children_found = false
 		local incomplete_child_found = false
 
-		for li_index = task_li_spec.li_index + 1, #li_block do
-			local child_li = li_block[li_index]
+		for li_index = task_li_spec.li_index + 1, #block do
+			local child_li = block[li_index]
 
 			if #child_li.indent_rules <= task_li_spec.ilevel then
 				break
