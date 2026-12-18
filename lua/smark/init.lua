@@ -1,6 +1,8 @@
 local buffer = require("smark.buffer")
 local cursor = require("smark.cursor")
 local list_manipulation = require("smark.list_manipulation")
+local quote = require("smark.quote")
+local operator = require("smark.operator")
 
 local M = {}
 local callback = {}
@@ -77,17 +79,24 @@ function M.setup(opts)
 end
 
 function callback.insert_newline()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
+		local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+		local handled, cursor_pos = quote.continue_quote_line(row, col)
+		if handled then
+			vim.api.nvim_win_set_cursor(0, cursor_pos)
+			return
+		end
+
 		local newline = vim.api.nvim_replace_termcodes("<CR>", true, false, true)
 		vim.api.nvim_feedkeys(newline, "ni", false)
 		return
 	end
 
 	local new_line_at_cursor = list_manipulation.apply_insert_newline(li_block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -96,13 +105,14 @@ function callback.insert_newline()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		new_line_at_cursor
+		new_line_at_cursor,
+		scope
 	)
 	vim.api.nvim_win_set_cursor(0, { cursor_coords.row, cursor_coords.col })
 end
 
 function callback.insert_indent()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
@@ -112,7 +122,7 @@ function callback.insert_indent()
 	end
 
 	list_manipulation.apply_indent(li_block, li_cursor_coords.list_index, li_cursor_coords.list_index, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -121,13 +131,14 @@ function callback.insert_indent()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 	vim.api.nvim_win_set_cursor(0, { cursor_coords.row, cursor_coords.col })
 end
 
 function callback.insert_unindent()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
@@ -142,7 +153,7 @@ function callback.insert_unindent()
 		li_cursor_coords.list_index,
 		li_cursor_coords
 	)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -151,13 +162,14 @@ function callback.insert_unindent()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 	vim.api.nvim_win_set_cursor(0, { cursor_coords.row, cursor_coords.col })
 end
 
 function callback.normal_indent()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
@@ -170,7 +182,7 @@ function callback.normal_indent()
 	local end_index = math.min(#li_block, start_index + vim.v.count1 - 1)
 
 	list_manipulation.apply_indent(li_block, start_index, end_index)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -179,12 +191,13 @@ function callback.normal_indent()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 end
 
 function callback.normal_unindent()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
@@ -197,7 +210,7 @@ function callback.normal_unindent()
 	local end_index = math.min(#li_block, start_index + vim.v.count1 - 1)
 
 	list_manipulation.apply_unindent(li_block, start_index, end_index)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -206,43 +219,74 @@ function callback.normal_unindent()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 end
 
 function callback.normal_indent_op()
-	local bounds = buffer.get_list_block_around_cursor()
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
+		buffer.get_list_block_around_cursor()
 
-	if bounds == nil then
+	if li_block_bounds == nil then
 		return ">"
 	end
+
+	operator.set_pending_li_block({
+		li_block_bounds = li_block_bounds,
+		li_block = li_block,
+		read_time_lines = read_time_lines,
+		li_cursor_coords = li_cursor_coords,
+		to_put_separator_at_start = to_put_separator_at_start,
+		to_put_separator_at_end = to_put_separator_at_end,
+		scope = scope,
+	})
 
 	vim.opt.operatorfunc = "v:lua.require'smark.operator'.normal_indent"
 	return "g@"
 end
 
 function callback.normal_unindent_op()
-	local bounds = buffer.get_list_block_around_cursor()
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
+		buffer.get_list_block_around_cursor()
 
-	if bounds == nil then
+	if li_block_bounds == nil then
 		return "<"
 	end
+
+	operator.set_pending_li_block({
+		li_block_bounds = li_block_bounds,
+		li_block = li_block,
+		read_time_lines = read_time_lines,
+		li_cursor_coords = li_cursor_coords,
+		to_put_separator_at_start = to_put_separator_at_start,
+		to_put_separator_at_end = to_put_separator_at_end,
+		scope = scope,
+	})
 
 	vim.opt.operatorfunc = "v:lua.require'smark.operator'.normal_unindent"
 	return "g@"
 end
 
 function callback.normal_o()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
+		local row = vim.api.nvim_win_get_cursor(0)[1]
+		local handled, cursor_pos = quote.continue_quote_line(row)
+		if handled then
+			vim.cmd("startinsert!")
+			vim.api.nvim_win_set_cursor(0, cursor_pos)
+			return
+		end
+
 		vim.api.nvim_feedkeys("o", "ni", false)
 		return
 	end
 
 	list_manipulation.apply_normal_o(li_block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -251,21 +295,23 @@ function callback.normal_o()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		true
+		true,
+		scope
 	)
 	vim.api.nvim_win_set_cursor(0, { cursor_coords.row, cursor_coords.col })
 	vim.cmd("startinsert!")
 end
 
 function callback.normal_format()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
+		quote.canonicalize_wide_block(vim.api.nvim_win_get_cursor(0)[1])
 		return
 	end
 
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -274,12 +320,13 @@ function callback.normal_format()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 end
 
 function callback.normal_ordered()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
@@ -287,7 +334,7 @@ function callback.normal_ordered()
 	end
 
 	list_manipulation.normal_toggle_ordered_type(li_block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -296,12 +343,13 @@ function callback.normal_ordered()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 end
 
 function callback.normal_completion()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
@@ -309,7 +357,7 @@ function callback.normal_completion()
 	end
 
 	list_manipulation.normal_toggle_completion(li_block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -318,12 +366,13 @@ function callback.normal_completion()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 end
 
 function callback.normal_task()
-	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end =
+	local li_block_bounds, li_block, read_time_lines, li_cursor_coords, to_put_separator_at_start, to_put_separator_at_end, scope =
 		buffer.get_list_block_around_cursor()
 
 	if li_block_bounds == nil then
@@ -331,7 +380,7 @@ function callback.normal_task()
 	end
 
 	list_manipulation.normal_toggle_task(li_block, li_cursor_coords)
-	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+	local cursor_coords = cursor.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
 
 	buffer.draw_list_items(
 		li_block,
@@ -340,7 +389,8 @@ function callback.normal_task()
 		cursor_coords,
 		to_put_separator_at_start,
 		to_put_separator_at_end,
-		false
+		false,
+		scope
 	)
 end
 

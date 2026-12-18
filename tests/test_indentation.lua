@@ -387,6 +387,50 @@ T["normal"]["inserts separator below block (multiline_requires_whitespace)"] = f
 	eq(result_buffer, expected_buffer)
 end
 
+T["normal"]["> operator straddling a blank line clips to the list block"] = function()
+	child.api.nvim_buf_set_lines(0, 0, -2, true, { "- foo", "", "- bar" })
+	child.api.nvim_win_set_cursor(0, { 1, 0 })
+	child.type_keys(">j")
+
+	local result_buffer = child.api.nvim_buf_get_lines(0, 0, -2, true)
+	local expected_buffer = {
+		"  - foo",
+		"",
+		"- bar",
+	}
+
+	eq(result_buffer, expected_buffer)
+end
+
+T["normal"]["> operator straddling a blank line upwards clips to the list block"] = function()
+	child.api.nvim_buf_set_lines(0, 0, -2, true, { "- foo", "", "- bar" })
+	child.api.nvim_win_set_cursor(0, { 3, 0 })
+	child.type_keys(">k")
+
+	local result_buffer = child.api.nvim_buf_get_lines(0, 0, -2, true)
+	local expected_buffer = {
+		"- foo",
+		"",
+		"  - bar",
+	}
+
+	eq(result_buffer, expected_buffer)
+end
+
+T["normal"]["< operator straddling a blank line clips to the list block"] = function()
+	child.api.nvim_buf_set_lines(0, 0, -2, true, { "  - foo", "" })
+	child.api.nvim_win_set_cursor(0, { 1, 0 })
+	child.type_keys("<lt>j")
+
+	local result_buffer = child.api.nvim_buf_get_lines(0, 0, -2, true)
+	local expected_buffer = {
+		"- foo",
+		"",
+	}
+
+	eq(result_buffer, expected_buffer)
+end
+
 T["visual"] = new_set()
 
 T["visual"]["> is an indent operator"] = function()

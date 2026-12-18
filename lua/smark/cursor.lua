@@ -12,10 +12,11 @@ local M = {}
 ---@param cursor_coords CursorCoords
 ---@param li_array ListItem[]
 ---@param li_array_bounds TextBlockBounds bounds of list block
+---@param scope TextScope
 ---@return LiCursorCoords
-function M.to_li_cursor_coords(cursor_coords, li_array, li_array_bounds)
+function M.to_li_cursor_coords(cursor_coords, li_array, li_array_bounds, scope)
 	local li_index, content_lnum = M.make_relative_to_containing_li(cursor_coords.row, li_array, li_array_bounds)
-	return { list_index = li_index, content_lnum = content_lnum, col = cursor_coords.col }
+	return { list_index = li_index, content_lnum = content_lnum, col = scope.entry_col(cursor_coords.col) }
 end
 
 ---Compute the index for the list element that occupies the given line number,
@@ -55,11 +56,13 @@ end
 ---@param li_cursor_coords LiCursorCoords
 ---@param li_block ListItem[]
 ---@param li_block_bounds TextBlockBounds bounds of list block
+---@param scope TextScope
 ---@return CursorCoords
-function M.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds)
+function M.to_absolute_cursor_coords(li_cursor_coords, li_block, li_block_bounds, scope)
+	local row = li_block_bounds.upper - 1 + M.get_row_relative_to_li_block_bounds(li_cursor_coords, li_block)
 	return {
-		row = li_block_bounds.upper - 1 + M.get_row_relative_to_li_block_bounds(li_cursor_coords, li_block),
-		col = li_cursor_coords.col,
+		row = row,
+		col = scope.exit_col(row, li_cursor_coords.col),
 	}
 end
 

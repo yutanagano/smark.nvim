@@ -1,6 +1,7 @@
 local list_item = require("smark.list_item")
 local cursor = require("smark.cursor")
 local format = require("smark.format")
+local quote = require("smark.quote")
 
 if table.unpack == nil then -- compatibility with older Lua
 	table.unpack = unpack
@@ -11,6 +12,16 @@ local M = {
 	--init.lua.
 	multiline_requires_whitespace = false,
 }
+
+---@class TextScope
+---@field get_line fun(row: integer): string|nil The content of the given
+---row as seen by the inner logic, or nil if the row lies outside the scope.
+---@field entry_col fun(col: integer): integer Maps a buffer column into the
+---content column space used by the inner logic.
+---@field exit_col fun(row: integer, col: integer): integer Maps a content
+---column back into buffer columns, given the row the cursor will end up on.
+---@field write fun(li_block_bounds: TextBlockBounds, read_time_lines: string[], write_time_lines: string[], new_line_numbers: integer[], cursor_coords: CursorCoords, relative_cursor_line_num: integer) Writes
+---the drawn block to the buffer, possibly modifying cursor_coords in place.
 
 ---Check if the cursor is currently inside of a list block. If it is, then
 ---return the items below concerning the current list block.
@@ -31,13 +42,16 @@ local M = {
 ---separator line should be added above the list block to separate the two.
 ---@return boolean to_put_separator_at_end A similar flag to above, but for the
 ---line immediately following the list block.
+---@return TextScope scope The scope the list block was read through. Pass it
+---to cursor.to_absolute_cursor_coords and buffer.draw_list_items.
 function M.get_list_block_around_cursor()
 	local cursor_row, cursor_col = table.unpack(vim.api.nvim_win_get_cursor(0))
 	local cursor_coords = { row = cursor_row, col = cursor_col }
-	local li, li_bounds, li_read_time_lines, read_time_preamble_len = M.scan_text_around_line(cursor_coords.row)
+	local scope = quote.get_scope(cursor_coords.row) or M.make_plain_scope()
+	local li, li_bounds, li_read_time_lines, read_time_preamble_len = M.scan_text_around_line(cursor_coords.row, scope)
 
 	if li == nil then
-		return nil, {}, {}, {}, false, false
+		return nil, {}, {}, {}, false, false, scope
 	end
 
 	local li_block_bounds = { upper = li_bounds.upper, lower = li_bounds.lower }
@@ -47,7 +61,7 @@ function M.get_list_block_around_cursor()
 	local to_put_separator_at_end = false
 
 	while li_block_bounds.upper > 1 do
-		li, li_bounds, li_read_time_lines = M.scan_text_around_line(li_block_bounds.upper - 1)
+		li, li_bounds, li_read_time_lines = M.scan_text_around_line(li_block_bounds.upper - 1, scope)
 
 		if li == nil then
 			if li_read_time_lines[#li_read_time_lines] ~= "" then
@@ -65,7 +79,7 @@ function M.get_list_block_around_cursor()
 
 	local buf_line_count = vim.api.nvim_buf_line_count(0)
 	while li_block_bounds.lower < buf_line_count do
-		li, li_bounds, li_read_time_lines = M.scan_text_around_line(li_block_bounds.lower + 1)
+		li, li_bounds, li_read_time_lines = M.scan_text_around_line(li_block_bounds.lower + 1, scope)
 
 		if li == nil then
 			if li_read_time_lines[1] ~= "" then
@@ -81,7 +95,7 @@ function M.get_list_block_around_cursor()
 		end
 	end
 
-	local li_cursor_coords = cursor.to_li_cursor_coords(cursor_coords, li_block, li_block_bounds)
+	local li_cursor_coords = cursor.to_li_cursor_coords(cursor_coords, li_block, li_block_bounds, scope)
 
 	format.fix(li_block, li_cursor_coords, read_time_preamble_len)
 
@@ -90,7 +104,8 @@ function M.get_list_block_around_cursor()
 		read_time_lines,
 		li_cursor_coords,
 		to_put_separator_at_start,
-		to_put_separator_at_end
+		to_put_separator_at_end,
+		scope
 end
 
 ---Scan current buffer (0) text around the given line number, and if this text
@@ -103,6 +118,7 @@ end
 ---certain indent rule)
 ---
 ---@param line_num integer 1-indexed line number to scan from
+---@param scope TextScope
 ---@return ListItem|nil li Nil if line is not inside list item
 ---@return TextBlockBounds block_bounds Bounds of the text contiguous from line
 ---number line_num (until at either end there is an empty line or the start of
@@ -112,12 +128,16 @@ end
 ---of the contiguous block of text.
 ---@return integer read_time_preamble_len The original number of characters
 ---before the content begins on line_num. This is always well-defined.
-function M.scan_text_around_line(line_num)
+function M.scan_text_around_line(line_num, scope)
 	local buf_line_count = vim.api.nvim_buf_line_count(0)
-	local raw_line = vim.api.nvim_buf_get_lines(0, line_num - 1, line_num, true)[1]
-	local li_shell, content_line, cursor_line_preamble_len = M.pattern_match_line(raw_line)
-
 	local bounds = { upper = line_num, lower = line_num }
+	local raw_line = scope.get_line(line_num)
+
+	if raw_line == nil then
+		return nil, bounds, { "" }, 0
+	end
+
+	local li_shell, content_line, cursor_line_preamble_len = M.pattern_match_line(raw_line)
 
 	if li_shell == nil and M.line_confirmed_not_in_li(content_line, cursor_line_preamble_len) then
 		return nil, bounds, { raw_line }, cursor_line_preamble_len
@@ -130,7 +150,13 @@ function M.scan_text_around_line(line_num)
 
 	if li == nil then
 		for current_lnum = line_num - 1, 1, -1 do
-			raw_line = vim.api.nvim_buf_get_lines(0, current_lnum - 1, current_lnum, true)[1]
+			raw_line = scope.get_line(current_lnum)
+
+			if raw_line == nil then
+				bounds.upper = current_lnum + 1
+				break
+			end
+
 			li_shell, content_line, current_line_preamble_len = M.pattern_match_line(raw_line)
 
 			if M.line_confirmed_not_in_li(content_line, current_line_preamble_len) then
@@ -150,7 +176,13 @@ function M.scan_text_around_line(line_num)
 	end
 
 	for current_lnum = line_num + 1, buf_line_count do
-		raw_line = vim.api.nvim_buf_get_lines(0, current_lnum - 1, current_lnum, true)[1]
+		raw_line = scope.get_line(current_lnum)
+
+		if raw_line == nil then
+			bounds.lower = current_lnum - 1
+			break
+		end
+
 		li_shell, content_line, current_line_preamble_len = M.pattern_match_line(raw_line)
 
 		if M.line_confirmed_not_in_li(content_line, current_line_preamble_len) or li_shell ~= nil then
@@ -253,9 +285,8 @@ function M.line_confirmed_not_in_li(content_line, preamble_len)
 	return content_line == ""
 end
 
----Draw out string representations of list items in li_array between the lines
----specified by bounds. Also may modify cursor_coords in place (move it down
----some rows) if new seaparator lines are written above it.
+---Compute the string representations of the list block as they should appear
+---in the buffer, along with the positions at which new lines are inserted.
 ---
 ---@param li_block ListItem[] List block to draw to buffer
 ---@param read_time_lines string[] Array containing original text contents of
@@ -268,7 +299,13 @@ end
 ---@param to_put_separator_at_end boolean Similar to above, but for the end.
 ---@param new_line_at_cursor boolean Set to true if new line has explicitly
 ---been generated at the cursor
-function M.draw_list_items(
+---@return string[] write_time_lines String representations of the list block
+---as they should appear in the buffer.
+---@return integer[] new_line_numbers Indices into write_time_lines at which
+---new lines are inserted.
+---@return integer relative_cursor_line_num The row of the cursor relative to
+---the drawn block.
+function M.compute_drawn_lines(
 	li_block,
 	read_time_lines,
 	li_block_bounds,
@@ -324,36 +361,104 @@ function M.draw_list_items(
 		table.insert(new_line_numbers, relative_cursor_line_num)
 	end
 
-	if #write_time_lines == #read_time_lines then
-		for line_index, s in ipairs(write_time_lines) do
-			local absolute_ln = li_block_bounds.upper + line_index - 1
-			if read_time_lines[line_index] ~= s then
-				vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln, true, { s })
+	return write_time_lines, new_line_numbers, relative_cursor_line_num
+end
+
+---Draw out string representations of list items in li_array between the lines
+---specified by bounds. Also may modify cursor_coords in place (move it down
+---some rows) if new seaparator lines are written above it.
+---
+---@param li_block ListItem[] List block to draw to buffer
+---@param read_time_lines string[] Array containing original text contents of
+---list block
+---@param li_block_bounds TextBlockBounds Bounds on list block
+---@param cursor_coords CursorCoords Absolute coordinates of cursor
+---@param to_put_separator_at_start boolean Set to true if an empty line should
+---be inserted at the beginning to separate the list block from other contents
+---above.
+---@param to_put_separator_at_end boolean Similar to above, but for the end.
+---@param new_line_at_cursor boolean Set to true if new line has explicitly
+---been generated at the cursor
+---@param scope TextScope Scope to write the drawn block through.
+function M.draw_list_items(
+	li_block,
+	read_time_lines,
+	li_block_bounds,
+	cursor_coords,
+	to_put_separator_at_start,
+	to_put_separator_at_end,
+	new_line_at_cursor,
+	scope
+)
+	local write_time_lines, new_line_numbers, relative_cursor_line_num = M.compute_drawn_lines(
+		li_block,
+		read_time_lines,
+		li_block_bounds,
+		cursor_coords,
+		to_put_separator_at_start,
+		to_put_separator_at_end,
+		new_line_at_cursor
+	)
+
+	scope.write(
+		li_block_bounds,
+		read_time_lines,
+		write_time_lines,
+		new_line_numbers,
+		cursor_coords,
+		relative_cursor_line_num
+	)
+end
+
+---@return TextScope
+function M.make_plain_scope()
+	return {
+		get_line = function(row)
+			local buf_line_count = vim.api.nvim_buf_line_count(0)
+			if row < 1 or row > buf_line_count then
+				return nil
 			end
-		end
-		return
-	end
-
-	table.sort(new_line_numbers, function(a, b)
-		return a > b
-	end)
-	local read_time_line_index = 1
-
-	for i, s in ipairs(write_time_lines) do
-		local absolute_ln = li_block_bounds.upper + i - 1
-
-		if i == new_line_numbers[#new_line_numbers] then
-			vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln - 1, true, { s })
-			table.remove(new_line_numbers)
-		else
-			if read_time_lines[read_time_line_index] ~= s then
-				vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln, true, { s })
+			return vim.api.nvim_buf_get_lines(0, row - 1, row, true)[1]
+		end,
+		entry_col = function(col)
+			return col
+		end,
+		exit_col = function(row, col)
+			return col
+		end,
+		write = function(li_block_bounds, read_time_lines, write_time_lines, new_line_numbers, cursor_coords, relative_cursor_line_num)
+			if #write_time_lines == #read_time_lines then
+				for line_index, s in ipairs(write_time_lines) do
+					local absolute_ln = li_block_bounds.upper + line_index - 1
+					if read_time_lines[line_index] ~= s then
+						vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln, true, { s })
+					end
+				end
+				return
 			end
-			read_time_line_index = read_time_line_index + 1
-		end
-	end
 
-	cursor_coords.row = relative_cursor_line_num + li_block_bounds.upper - 1
+			table.sort(new_line_numbers, function(a, b)
+				return a > b
+			end)
+			local read_time_line_index = 1
+
+			for i, s in ipairs(write_time_lines) do
+				local absolute_ln = li_block_bounds.upper + i - 1
+
+				if i == new_line_numbers[#new_line_numbers] then
+					vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln - 1, true, { s })
+					table.remove(new_line_numbers)
+				else
+					if read_time_lines[read_time_line_index] ~= s then
+						vim.api.nvim_buf_set_lines(0, absolute_ln - 1, absolute_ln, true, { s })
+					end
+					read_time_line_index = read_time_line_index + 1
+				end
+			end
+
+			cursor_coords.row = relative_cursor_line_num + li_block_bounds.upper - 1
+		end,
+	}
 end
 
 return M
