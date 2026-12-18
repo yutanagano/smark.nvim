@@ -426,7 +426,14 @@ function M.make_plain_scope()
 		exit_col = function(row, col)
 			return col
 		end,
-		write = function(li_block_bounds, read_time_lines, write_time_lines, new_line_numbers, cursor_coords, relative_cursor_line_num)
+		write = function(
+			li_block_bounds,
+			read_time_lines,
+			write_time_lines,
+			new_line_numbers,
+			cursor_coords,
+			relative_cursor_line_num
+		)
 			if #write_time_lines == #read_time_lines then
 				for line_index, s in ipairs(write_time_lines) do
 					local absolute_ln = li_block_bounds.upper + line_index - 1

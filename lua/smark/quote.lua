@@ -45,7 +45,14 @@ function M.get_scope(cursor_row)
 		exit_col = function(row, col)
 			return col + #M.canonical_prefix(cursor_level)
 		end,
-		write = function(li_block_bounds, read_time_lines, write_time_lines, new_line_numbers, cursor_coords, relative_cursor_line_num)
+		write = function(
+			li_block_bounds,
+			read_time_lines,
+			write_time_lines,
+			new_line_numbers,
+			cursor_coords,
+			relative_cursor_line_num
+		)
 			local prefix = M.canonical_prefix(cursor_level)
 			local final_lines = {}
 
