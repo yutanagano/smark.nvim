@@ -104,6 +104,42 @@ T["normal"]["<leader>lt toggles task list items for contiguous siblings"] = func
 	eq(result_buffer, expected_buffer)
 end
 
+---Every legal Markdown marker parses as a task, and formatting canonicalises the
+---marker to the `-` and `N.` flavours smark writes.
+T["normal"]["<leader>lf canonicalises task markers written with other bullets"] = function()
+	child.api.nvim_buf_set_lines(0, 0, -2, true, {
+		"* [x] Foo",
+		"+ [ ] Bar",
+		"10) [X] Baz",
+		"10) [ ] Qux",
+	})
+	child.api.nvim_win_set_cursor(0, { 1, 0 })
+	child.type_keys(" lf")
+
+	local result_buffer = child.api.nvim_buf_get_lines(0, 0, -2, true)
+	local expected_buffer = {
+		"- [x] Foo",
+		"- [ ] Bar",
+		"1. [x] Baz",
+		"2. [ ] Qux",
+	}
+
+	eq(result_buffer, expected_buffer)
+end
+
+---A task written with a bullet smark does not emit is still recognised, so
+---toggling it does something rather than mangling the row.
+T["normal"]["<leader>lx toggles a task written with another bullet"] = function()
+	child.api.nvim_buf_set_lines(0, 0, -2, true, { "* [x] Foo" })
+	child.api.nvim_win_set_cursor(0, { 1, 0 })
+	child.type_keys(" lx")
+
+	local result_buffer = child.api.nvim_buf_get_lines(0, 0, -2, true)
+	local expected_buffer = { "- [ ] Foo" }
+
+	eq(result_buffer, expected_buffer)
+end
+
 T["visual"] = new_set()
 
 T["visual"]["<leader>lo toggles ordered type"] = function()

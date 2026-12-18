@@ -2,6 +2,31 @@ local config = require("smark.config")
 
 local M = {}
 
+---The checkbox GitHub-flavoured Markdown puts between a list marker and its
+---content. Matching it against the text *after* the marker, rather than
+---re-deriving a marker of its own, keeps the marker rules in one place — which is
+---what let `* [x]` and `10) [x]` silently fail to be tasks.
+---
+---Declared ahead of its caller because Lua resolves it as an upvalue.
+---@param preamble string The marker, its indent, and the space after it
+---@param content_line string The text following the marker
+---@return boolean is_task
+---@return boolean is_completed
+---@return string content_line The content after the checkbox
+---@return integer preamble_len The marker plus the checkbox
+local function split_task_checkbox(preamble, content_line)
+	local checkbox, rest = content_line:match("^(%[[ xX]%]%s+)(.*)")
+
+	if checkbox == nil then
+		return false, false, content_line, string.len(preamble)
+	end
+
+	local completion_char = checkbox:sub(2, 2)
+	local is_completed = completion_char == "x" or completion_char == "X"
+
+	return true, is_completed, rest, string.len(preamble) + #checkbox
+end
+
 ---@param text string Text of line to pattern match
 ---@return table|nil list_item_shell Table containing incomplete definition of
 ---list element if current line looks like a list element root. Nil otherwise.
@@ -27,10 +52,11 @@ function M.pattern_match_line(text)
 	end
 
 	local original_preamble_len = string.len(preamble)
-	local is_task, is_completed, corrected_content, corrected_preamble_len = M.pattern_match_task_root(text)
+	local is_task, is_completed, task_content, task_preamble_len = split_task_checkbox(preamble, content_line)
+
 	if is_task then
-		original_preamble_len = corrected_preamble_len
-		content_line = corrected_content
+		content_line = task_content
+		original_preamble_len = task_preamble_len
 	end
 
 	local list_item_shell = {
@@ -45,24 +71,6 @@ function M.pattern_match_line(text)
 	}
 
 	return list_item_shell, content_line, original_preamble_len
-end
-
----@param text string Text of line to parse
----@return boolean is_task
----@return boolean is_completed
----@return string content_line Detected content in line, removing preable / preceding whitespace
----@return integer original_preamble_len Number of characters until content begins
-function M.pattern_match_task_root(text)
-	local pattern = "^(%s*%-?%d*%.?%s%s?%s?%s?%[([%sxX])%]%s+)(.*)"
-	local preamble, completion, content_line = string.match(text, pattern)
-
-	if preamble == nil then
-		return false, false, "", 0
-	end
-
-	local is_completed = completion == "x" or completion == "X"
-
-	return true, is_completed, content_line, string.len(preamble)
 end
 
 ---Note that the behaviour of this function depends on the configured

@@ -1,5 +1,8 @@
 ## Version 0.3
 
+- [x] Recognise a task list item written with any legal Markdown list marker, not
+      just `-` and `N.`: `* [x]`, `+ [ ]` and `10) [x]` are tasks now, and are
+      canonicalised to the `-` and `N.` flavours on format
 - [ ] Smark should intelligently infer whether a new list item should be a task
       list item or not
 - [x] Prose text directly below a list item should only be considered part of
