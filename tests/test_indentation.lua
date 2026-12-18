@@ -366,6 +366,27 @@ T["normal"]["< is an outdent operator"] = function()
 	eq(result_buffer, expected_buffer)
 end
 
+T["normal"]["inserts separator below block (multiline_requires_whitespace)"] = function()
+	child.lua([[require('smark').setup({multiline_requires_whitespace = true})]])
+	child.api.nvim_buf_set_lines(0, 0, -2, true, {
+		"- Foo",
+		"- Bar",
+		"Para",
+	})
+	child.api.nvim_win_set_cursor(0, { 1, 0 })
+	child.type_keys(">j")
+
+	local result_buffer = child.api.nvim_buf_get_lines(0, 0, -2, true)
+	local expected_buffer = {
+		"  - Foo",
+		"  - Bar",
+		"",
+		"Para",
+	}
+
+	eq(result_buffer, expected_buffer)
+end
+
 T["visual"] = new_set()
 
 T["visual"]["> is an indent operator"] = function()

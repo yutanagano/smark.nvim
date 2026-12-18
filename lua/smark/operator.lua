@@ -23,7 +23,7 @@ function M.normal_indent()
 		li_block_bounds,
 		cursor_coords,
 		to_put_separator_at_start,
-		to_put_separator_at_start,
+		to_put_separator_at_end,
 		false
 	)
 end
