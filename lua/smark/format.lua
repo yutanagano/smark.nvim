@@ -206,9 +206,26 @@ end
 ---changes to indentation specs downstream. li_cursor_coords is updated in
 ---place too if supplied.
 ---
+---`start_index..end_index` is the set of items to *repair*: each takes its
+---widths from `block[li_index - 1]`. So `start_index - 1` is read but never
+---written, which makes it the reference for the whole pass — it has to already
+---be correct, or every item after it inherits the error.
+---
+---That is what the `+ 1` at most call sites is for. A mutation usually changes
+---the item the user acted on, so the repair starts at the item *after* it and
+---uses the acted-on item as the reference instead. Leave the `+ 1` off only when
+---the boundary item is itself untrustworthy and has to be re-derived from its
+---own predecessor.
+---
+---The asymmetry matters: repairing an item that is already correct is a no-op,
+---because it recomputes the widths it already had, whereas skipping one that is
+---not is a bug. So the `+ 1` is cheap to add and expensive to remove — with one
+---exception, since item 1 has no predecessor it can never be repaired, and the
+---range must not start there.
+---
 ---@param block ListItem[]
----@param start_index integer
----@param end_index integer
+---@param start_index integer First item to repair. Must be at least 2.
+---@param end_index integer Last item to repair
 ---@param li_cursor_coords? LiCursorCoords
 function M.propagate_indent_rules(block, start_index, end_index, li_cursor_coords)
 	for li_index = start_index, end_index do

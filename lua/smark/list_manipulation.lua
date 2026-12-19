@@ -78,6 +78,9 @@ function M.apply_insert_newline(block, li_cursor_coords)
 	end
 
 	format.fix_numbering(block, li_cursor_coords)
+	-- No `+ 1`: the new item is the boundary case. `get_empty_like` copied the
+	-- widths of `current_li`, but a few lines up that item may have had its
+	-- `indent_rules` emptied, so the copy is no longer trustworthy.
 	format.propagate_indent_rules(block, li_cursor_coords.list_index, #block, li_cursor_coords)
 	format.sanitise_completion_statuses(block)
 
@@ -114,6 +117,8 @@ function M.apply_normal_o(block, li_cursor_coords)
 	li_cursor_coords.col = list_item.get_preamble_length(new_li)
 
 	format.fix_numbering(block, li_cursor_coords)
+	-- `+ 1`: unlike `apply_insert_newline`, nothing here disturbs the item above,
+	-- so the new item is a sound reference for everything after it.
 	format.propagate_indent_rules(block, li_cursor_coords.list_index + 1, #block, li_cursor_coords)
 	format.sanitise_completion_statuses(block)
 
@@ -168,6 +173,8 @@ function M.apply_indent(block, start_index, end_index, li_cursor_coords)
 
 	format.propagate_ordered_type(block, start_index, end_index, li_cursor_coords)
 	format.fix_numbering(block, li_cursor_coords)
+	-- No `+ 1`: the entry appended to each selected item copies the previous
+	-- deepest width, which is a placeholder rather than an inferred value.
 	format.propagate_indent_rules(block, start_index, #block, li_cursor_coords)
 	format.sanitise_completion_statuses(block)
 end
@@ -226,6 +233,8 @@ function M.apply_unindent(block, start_index, end_index, li_cursor_coords)
 	end
 
 	format.fix_numbering(block, li_cursor_coords)
+	-- `+ 1`: unindenting drops the deepest entry and leaves the widths of the
+	-- ones that remain untouched, so the first item de-indented is still sound.
 	format.propagate_indent_rules(block, start_index + 1, #block, li_cursor_coords)
 	format.sanitise_completion_statuses(block)
 end
@@ -250,6 +259,8 @@ function M.normal_toggle_ordered(block, li_cursor_coords)
 	end
 
 	format.fix_numbering(block)
+	-- `+ 1`: toggling rewrites `is_ordered` only, never `num_spaces`, so the first
+	-- item of the group keeps the widths it already had and serves as reference.
 	format.propagate_indent_rules(block, start_index + 1, stop_index)
 end
 
@@ -282,6 +293,7 @@ function M.visual_toggle_ordered(block, start_index, end_index, li_cursor_coords
 	end
 
 	format.fix_numbering(block)
+	-- `+ 1`: as in `normal_toggle_ordered`, only `is_ordered` changes here.
 	format.propagate_indent_rules(block, start_index + 1, #block)
 end
 
