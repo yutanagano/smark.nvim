@@ -61,7 +61,9 @@ local function arm_visual_operator(operator_name, fallback)
 		return fallback
 	end
 
-	local anchor_row = vim.fn.getpos("v")[2]
+	-- The anchor is a buffer row while the block's bounds are virtual, so shift
+	-- it into the block's row space before comparing.
+	local anchor_row = vim.fn.getpos("v")[2] - (list_block.ctx.vupper - 1)
 	if anchor_row < list_block.bounds.upper or anchor_row > list_block.bounds.lower then
 		return fallback
 	end

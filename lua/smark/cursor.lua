@@ -1,19 +1,4 @@
-local quote = require("smark.quote")
-
 local M = {}
-
----Locate the cursor inside a list block and report it relative to the items.
----@param list_block ListBlock
----@param cursor_coords CursorCoords
----@return LiCursorCoords
-function M.to_li_cursor_coords(list_block, cursor_coords)
-	local li_index, content_lnum = M.make_relative_to_containing_li(cursor_coords.row, list_block)
-	return {
-		list_index = li_index,
-		content_lnum = content_lnum,
-		col = quote.to_inner_col(list_block.ctx, cursor_coords.col),
-	}
-end
 
 ---Compute the index for the list element that occupies the given line number,
 ---as well as the line number relative to that list item's content that it

@@ -29,26 +29,30 @@ end
 
 ---The item indices a normal-mode motion covers. The motion can reach past the
 ---edges of the block the operator was armed with, for example by straddling a
----blank line, so it is clipped to them.
+---blank line, so it is clipped to them. The marks are buffer rows while the
+---block's bounds are virtual, so each is shifted into the block's row space.
 ---@param list_block ListBlock
 ---@return integer start_index
 ---@return integer end_index
 local function pending_motion_range(list_block)
 	local bounds = list_block.bounds
-	local start_row = clamp_row_to_block(vim.fn.getpos("'[")[2], bounds)
-	local end_row = clamp_row_to_block(vim.fn.getpos("']")[2], bounds)
+	local voffset = list_block.ctx.vupper - 1
+	local start_row = clamp_row_to_block(vim.fn.getpos("'[")[2] - voffset, bounds)
+	local end_row = clamp_row_to_block(vim.fn.getpos("']")[2] - voffset, bounds)
 
 	return cursor.make_relative_to_containing_li(start_row, list_block),
 		cursor.make_relative_to_containing_li(end_row, list_block)
 end
 
----The item indices a visual selection covers.
+---The item indices a visual selection covers. The marks are buffer rows while
+---the block's bounds are virtual, so each is shifted into the block's row space.
 ---@param list_block ListBlock
 ---@return integer start_index
 ---@return integer end_index
 local function visual_motion_range(list_block)
-	return cursor.make_relative_to_containing_li(vim.fn.getpos("'<")[2], list_block),
-		cursor.make_relative_to_containing_li(vim.fn.getpos("'>")[2], list_block)
+	local voffset = list_block.ctx.vupper - 1
+	return cursor.make_relative_to_containing_li(vim.fn.getpos("'<")[2] - voffset, list_block),
+		cursor.make_relative_to_containing_li(vim.fn.getpos("'>")[2] - voffset, list_block)
 end
 
 ---@return ListBlock

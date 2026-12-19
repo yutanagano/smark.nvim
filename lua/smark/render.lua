@@ -1,5 +1,4 @@
 local list_item = require("smark.list_item")
-local quote = require("smark.quote")
 
 local M = {}
 
@@ -61,21 +60,14 @@ function M.compute_edit(list_block, cursor_row, new_line_at_cursor)
 	return edit
 end
 
----Write a computed edit to the buffer. A quoted block is replaced whole, because
----the quote layer canonicalises every row around the list block as well. A plain
----block is rewritten row by row, touching only the rows that actually changed.
+---Write a computed edit to the buffer, rewriting the plain block row by row and
+---touching only the rows that actually changed. A block inside a quote block is
+---rebuilt by the cascade in `write_list_block` instead, so it never reaches here.
 ---
 ---@param edit TextEdit
 ---@param list_block ListBlock The block the edit replaces
 function M.write_edit(edit, list_block)
 	local bounds = list_block.bounds
-	local ctx = list_block.ctx
-
-	if ctx.level ~= 0 then
-		vim.api.nvim_buf_set_lines(0, ctx.upper - 1, ctx.lower, false, quote.render_quote_block(ctx, edit, bounds))
-		return
-	end
-
 	local source_lines = list_block.source_lines
 
 	if #edit.lines == #source_lines then
