@@ -11,6 +11,12 @@ Prettier-style Markdown lists in `markdown` / `text` buffers.
   `require('smark').setup()`.
 - CI (`.github/workflows/ci.yml`) only runs `make test` on PRs against `main`.
 
+## Linting
+
+- Keep the codebase lint-clean by routinely running `lua-language-server --check .`
+  from the repo root; it must report no problems. The project's LuaLS settings
+  live in `.luarc.json` (LuaJIT runtime, `vim` / `MiniTest` as known globals).
+
 ## Style
 
 - Tabs for indentation, following the existing files.
