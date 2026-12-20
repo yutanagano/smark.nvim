@@ -40,8 +40,9 @@ local function pending_motion_range(list_block)
 	local start_row = clamp_row_to_block(vim.fn.getpos("'[")[2] - voffset, bounds)
 	local end_row = clamp_row_to_block(vim.fn.getpos("']")[2] - voffset, bounds)
 
-	return cursor.make_relative_to_containing_li(start_row, list_block),
-		cursor.make_relative_to_containing_li(end_row, list_block)
+	local start_index = cursor.make_relative_to_containing_li(start_row, list_block)
+	local end_index = cursor.make_relative_to_containing_li(end_row, list_block)
+	return start_index, end_index
 end
 
 ---The item indices a visual selection covers. The marks are buffer rows while
@@ -51,8 +52,9 @@ end
 ---@return integer end_index
 local function visual_motion_range(list_block)
 	local voffset = list_block.ctx.vupper - 1
-	return cursor.make_relative_to_containing_li(vim.fn.getpos("'<")[2] - voffset, list_block),
-		cursor.make_relative_to_containing_li(vim.fn.getpos("'>")[2] - voffset, list_block)
+	local start_index = cursor.make_relative_to_containing_li(vim.fn.getpos("'<")[2] - voffset, list_block)
+	local end_index = cursor.make_relative_to_containing_li(vim.fn.getpos("'>")[2] - voffset, list_block)
+	return start_index, end_index
 end
 
 ---@return ListBlock

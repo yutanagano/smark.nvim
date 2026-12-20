@@ -221,7 +221,12 @@ function M.continue_quote_line(row, col)
 	-- Only the levels the cursor has actually passed count here, so splitting a
 	-- line from inside its own prefix splits at that point instead of at the line's
 	-- full level.
-	local level = col == nil and M.quote_level(line) or M.levels_left_of(line, col)
+	local level
+	if col == nil then
+		level = M.quote_level(line)
+	else
+		level = M.levels_left_of(line, col)
+	end
 	if level == 0 then
 		return false
 	end

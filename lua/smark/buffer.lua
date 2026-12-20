@@ -32,11 +32,13 @@ local M = {}
 local function read_item_around(vbuffer, row)
 	local raw_line = M.read_row(vbuffer, row)
 	if raw_line == nil then
+		---@diagnostic disable-next-line: missing-return-value
 		return nil
 	end
 
 	local li, content_line, cursor_line_preamble_len = parse.pattern_match_line(raw_line)
 	if li == nil and parse.line_confirmed_not_in_li(content_line, cursor_line_preamble_len) then
+		---@diagnostic disable-next-line: missing-return-value
 		return nil
 	end
 
@@ -48,11 +50,13 @@ local function read_item_around(vbuffer, row)
 		for marker_row = row - 1, 1, -1 do
 			local row_above = M.read_row(vbuffer, marker_row)
 			if row_above == nil then
+				---@diagnostic disable-next-line: missing-return-value
 				return nil
 			end
 
 			local marker, continuation, preamble_len_above = parse.pattern_match_line(row_above)
 			if parse.line_confirmed_not_in_li(continuation, preamble_len_above) then
+				---@diagnostic disable-next-line: missing-return-value
 				return nil
 			end
 
@@ -67,6 +71,7 @@ local function read_item_around(vbuffer, row)
 		end
 
 		if li == nil then
+			---@diagnostic disable-next-line: missing-return-value
 			return nil
 		end
 	end
