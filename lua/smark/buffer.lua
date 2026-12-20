@@ -9,6 +9,53 @@ local M = {}
 ---The readers and the splice below are declared ahead of their callers because
 ---Lua resolves them as upvalues.
 
+---The nesting context of a block read outside any quote block, where virtual
+---and buffer rows coincide.
+---@type NestingContext
+local NO_NESTING = { vupper = 1, indent = 0, level = 0 }
+
+---Scan upward from the row above `row` for the marker that opens the item
+---whose content begins at `row`, collecting the continuation rows on the way.
+---The run ends at the first row that cannot belong to the item, and only a
+---marker makes the run an item's opening.
+---
+---Declared ahead of its callers because Lua resolves them as upvalues.
+---@param vbuffer string[] The list layer's rows, 1-indexed
+---@param row integer 1-indexed row whose content starts the item
+---@return ListItem|nil li The marker's shell, nil when no marker was found
+---@return integer upper First row of the marker, or `row` when none was found
+---@return string[] source_lines The rows above `row`, exactly as read
+---@return string[] content_lines The rows above `row`, as content
+local function scan_upward_for_marker(vbuffer, row)
+	local li
+	local upper = row
+	local source_lines = {}
+	local content_lines = {}
+
+	for marker_row = row - 1, 1, -1 do
+		local row_above = M.read_row(vbuffer, marker_row)
+		if row_above == nil then
+			break
+		end
+
+		local marker, continuation, preamble_len_above = parse.pattern_match_line(row_above)
+		if parse.line_confirmed_not_in_li(continuation, preamble_len_above) then
+			break
+		end
+
+		table.insert(source_lines, 1, row_above)
+		table.insert(content_lines, 1, continuation)
+
+		if marker ~= nil then
+			li = marker
+			upper = marker_row
+			break
+		end
+	end
+
+	return li, upper, source_lines, content_lines
+end
+
 ---Read the list item whose rows contain `row`, and those rows with it. An item
 ---starts at the nearest marker at or above `row` and runs down to the first row
 ---that cannot belong to it, so a row that is itself a continuation line still
@@ -24,57 +71,36 @@ local M = {}
 ---two edges bound the block exactly as the real buffer's edges do.
 ---@param vbuffer string[] The list layer's rows, 1-indexed
 ---@param row integer 1-indexed virtual row number to read from
----@return ListItem|nil li nil when `row` is not inside a list item
----@return integer upper First row of the item
----@return integer lower Last row of the item
----@return string[] source_lines The item's rows, exactly as read
----@return integer preamble_len Characters before the content on `row`, as read
+---@return ItemRead|nil nil when `row` is not inside a list item
 local function read_item_around(vbuffer, row)
 	local raw_line = M.read_row(vbuffer, row)
 	if raw_line == nil then
-		---@diagnostic disable-next-line: missing-return-value
 		return nil
 	end
 
 	local li, content_line, cursor_line_preamble_len = parse.pattern_match_line(raw_line)
 	if li == nil and parse.line_confirmed_not_in_li(content_line, cursor_line_preamble_len) then
-		---@diagnostic disable-next-line: missing-return-value
 		return nil
 	end
 
 	local upper = row
-	local source_lines = { raw_line }
-	local content = { content_line }
+	local source_lines = {}
+	local content = {}
 
 	if li == nil then
-		for marker_row = row - 1, 1, -1 do
-			local row_above = M.read_row(vbuffer, marker_row)
-			if row_above == nil then
-				---@diagnostic disable-next-line: missing-return-value
-				return nil
-			end
-
-			local marker, continuation, preamble_len_above = parse.pattern_match_line(row_above)
-			if parse.line_confirmed_not_in_li(continuation, preamble_len_above) then
-				---@diagnostic disable-next-line: missing-return-value
-				return nil
-			end
-
-			table.insert(content, 1, continuation)
-			table.insert(source_lines, 1, row_above)
-
-			if marker ~= nil then
-				li = marker
-				upper = marker_row
-				break
-			end
-		end
-
-		if li == nil then
-			---@diagnostic disable-next-line: missing-return-value
+		local marker, marker_upper, above_source, above_content = scan_upward_for_marker(vbuffer, row)
+		if marker == nil then
 			return nil
 		end
+
+		li = marker
+		upper = marker_upper
+		source_lines = above_source
+		content = above_content
 	end
+
+	table.insert(source_lines, raw_line)
+	table.insert(content, content_line)
 
 	local lower = row
 	for continuation_row = row + 1, #vbuffer do
@@ -95,7 +121,13 @@ local function read_item_around(vbuffer, row)
 
 	li.content = content
 
-	return li, upper, lower, source_lines, cursor_line_preamble_len
+	return {
+		li = li,
+		upper = upper,
+		lower = lower,
+		source_lines = source_lines,
+		preamble_len = cursor_line_preamble_len,
+	}
 end
 
 ---Whether a row is there at all and carries visible text, as far as the list
@@ -146,13 +178,7 @@ function M.read_list_block_at_cursor()
 	local stack, buffers = quote.level_stack_at_cursor(rows, cursor_row, vim.fn.mode() == "i" and cursor_col or nil)
 
 	if stack == nil or buffers == nil then
-		return M.read_list_block(rows, cursor_row, cursor_col, {
-			levels = nil,
-			buffers = nil,
-			vupper = 1,
-			indent = 0,
-			level = 0,
-		})
+		return M.read_list_block(rows, cursor_row, cursor_col, NO_NESTING)
 	end
 
 	local level = #stack
@@ -178,42 +204,44 @@ end
 ---@param ctx NestingContext The quote nesting the block was read through
 ---@return ListBlock|nil nil if the cursor is not inside a list block
 function M.read_list_block(vbuffer, cursor_row, cursor_col, ctx)
-	local li, upper, lower, source_lines, preamble_len = read_item_around(vbuffer, cursor_row)
-	if li == nil then
+	local read = read_item_around(vbuffer, cursor_row)
+	if read == nil then
 		return nil
 	end
 
 	local list_block = {
-		bounds = { upper = upper, lower = lower },
-		block = { li },
-		source_lines = source_lines,
+		bounds = { upper = read.upper, lower = read.lower },
+		block = { read.li },
+		source_lines = read.source_lines,
 		ctx = ctx,
 		separator_above = false,
 		separator_below = false,
 	}
 
+	local upper, lower = read.upper, read.lower
+
 	while upper > 1 do
-		local prev_li, prev_upper, _, prev_source_lines = read_item_around(vbuffer, upper - 1)
-		if prev_li == nil then
+		local prev = read_item_around(vbuffer, upper - 1)
+		if prev == nil then
 			break
 		end
 
-		upper = prev_upper
-		table.insert(list_block.block, 1, prev_li)
-		for i, line in ipairs(prev_source_lines) do
+		upper = prev.upper
+		table.insert(list_block.block, 1, prev.li)
+		for i, line in ipairs(prev.source_lines) do
 			table.insert(list_block.source_lines, i, line)
 		end
 	end
 
 	while lower < #vbuffer do
-		local next_li, _, next_lower, next_source_lines = read_item_around(vbuffer, lower + 1)
-		if next_li == nil then
+		local next_read = read_item_around(vbuffer, lower + 1)
+		if next_read == nil then
 			break
 		end
 
-		lower = next_lower
-		table.insert(list_block.block, next_li)
-		for _, line in ipairs(next_source_lines) do
+		lower = next_read.lower
+		table.insert(list_block.block, next_read.li)
+		for _, line in ipairs(next_read.source_lines) do
 			table.insert(list_block.source_lines, line)
 		end
 	end
@@ -225,7 +253,7 @@ function M.read_list_block(vbuffer, cursor_row, cursor_col, ctx)
 
 	local li_index, content_lnum = cursor.make_relative_to_containing_li(cursor_row, list_block)
 	list_block.cursor = { list_index = li_index, content_lnum = content_lnum, col = cursor_col }
-	format.fix(list_block.block, list_block.cursor, preamble_len)
+	format.fix(list_block.block, list_block.cursor, read.preamble_len)
 
 	return list_block
 end
@@ -255,24 +283,7 @@ function M.write_list_block(list_block, new_line_at_cursor)
 	end
 
 	local below_rows = splice(ctx.buffers[#ctx.levels], list_block.bounds, edit.lines)
-	-- Canonicalise the rows rising from below so that rows nested deeper than the
-	-- cursor's level — which ride along as literal inner text — are already in
-	-- canonical form before the cascade stamps its prefixes back on.
-	for i, row in ipairs(below_rows) do
-		below_rows[i] = quote.canonicalize_line(row)
-	end
-	local indent = string.rep(" ", ctx.indent)
-	local final_rows = quote.cascade(ctx.levels, ctx.buffers, below_rows, indent)
-
-	local wide = ctx.levels[1]
-	vim.api.nvim_buf_set_lines(0, wide.upper - 1, wide.lower, false, final_rows)
-
-	local separators_above = 0
-	for _, level in ipairs(ctx.levels) do
-		if level.separator_above then
-			separators_above = separators_above + 1
-		end
-	end
+	local separators_above = quote.write_quote_block(ctx.levels, ctx.buffers, below_rows, ctx.levels[1].lower)
 
 	return list_block.bounds.upper + edit.cursor_row - 1 + ctx.vupper + separators_above - 1
 end

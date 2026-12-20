@@ -165,9 +165,9 @@ T["level_stack"] = new_set()
 T["level_stack"]["builds one level per nesting degree, outermost first"] = function()
 	local result = stack_for({ "> Para", "> > x", "> > > - Foo" }, 3, nil)
 	eq(result.stack, {
-		{ level = 1, upper = 1, lower = 3, separator_above = false, separator_below = false },
-		{ level = 2, upper = 2, lower = 3, separator_above = true, separator_below = false },
-		{ level = 3, upper = 3, lower = 3, separator_above = true, separator_below = false },
+		{ upper = 1, lower = 3, separator_above = false, separator_below = false },
+		{ upper = 2, lower = 3, separator_above = true, separator_below = false },
+		{ upper = 3, lower = 3, separator_above = true, separator_below = false },
 	})
 	eq(result.buffers, {
 		{ "Para", "> x", "> > - Foo" },
@@ -179,8 +179,8 @@ end
 T["level_stack"]["treats a bare quote row as carrying no content"] = function()
 	local result = stack_for({ "> > x", "> " }, 1, nil)
 	eq(result.stack, {
-		{ level = 1, upper = 1, lower = 2, separator_above = false, separator_below = false },
-		{ level = 2, upper = 1, lower = 1, separator_above = false, separator_below = false },
+		{ upper = 1, lower = 2, separator_above = false, separator_below = false },
+		{ upper = 1, lower = 1, separator_above = false, separator_below = false },
 	})
 end
 
@@ -199,7 +199,7 @@ end
 T["level_stack"]["raises a separator against a level-0 neighbour with text"] = function()
 	local result = stack_for({ "Para", "> - Foo" }, 2, nil)
 	eq(result.stack, {
-		{ level = 1, upper = 2, lower = 2, separator_above = true, separator_below = false },
+		{ upper = 2, lower = 2, separator_above = true, separator_below = false },
 	})
 	eq(result.buffers, { { "- Foo" } })
 end
@@ -207,8 +207,8 @@ end
 T["level_stack"]["stacks every level when the cursor row is the deepest"] = function()
 	local result = stack_for({ "> > - Foo", "Para" }, 1, nil)
 	eq(result.stack, {
-		{ level = 1, upper = 1, lower = 1, separator_above = false, separator_below = true },
-		{ level = 2, upper = 1, lower = 1, separator_above = false, separator_below = false },
+		{ upper = 1, lower = 1, separator_above = false, separator_below = true },
+		{ upper = 1, lower = 1, separator_above = false, separator_below = false },
 	})
 	eq(result.buffers, { { "> - Foo" }, { "- Foo" } })
 end

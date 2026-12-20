@@ -117,50 +117,37 @@ local function split_offset(li, li_cursor_coords)
 	return li_cursor_coords.col - M.get_preamble_length(li)
 end
 
----@param li ListItem
----@param li_cursor_coords LiCursorCoords
----@return string[] content_after_cursor The portion of li's content that lies after the cursor
-function M.get_content_after_cursor(li, li_cursor_coords)
-	local content_after_cursor = { table.unpack(li.content, li_cursor_coords.content_lnum + 1, #li.content) }
-
-	local cursor_line = li.content[li_cursor_coords.content_lnum]
-	local offset = split_offset(li, li_cursor_coords)
-
-	if offset ~= nil then
-		cursor_line = string.sub(cursor_line, offset + 1)
-	end
-
-	-- A cursor at the very end of its line leaves an empty remainder, which is
-	-- the same as no remainder at all.
-	if cursor_line ~= "" then
-		table.insert(content_after_cursor, 1, cursor_line)
-	end
-
-	if #content_after_cursor == 0 then
-		content_after_cursor = { "" }
-	end
-
-	return content_after_cursor
-end
-
----Modify a list item's contents, truncating any content that lies after the
----cursor.
+---Split a list item's content at the cursor into the part before and the part
+---after. A cursor at the very end of its line leaves an empty remainder, which
+---is the same as no remainder at all, and neither half is ever empty.
 ---
 ---@param li ListItem
 ---@param li_cursor_coords LiCursorCoords
-function M.truncate_content_at_cursor(li, li_cursor_coords)
-	local content_before_cursor = { table.unpack(li.content, 1, li_cursor_coords.content_lnum - 1) }
+---@return string[] before The content to the cursor's left
+---@return string[] after The content to the cursor's right
+function M.split_content_at_cursor(li, li_cursor_coords)
+	local before = { table.unpack(li.content, 1, li_cursor_coords.content_lnum - 1) }
+	local after = { table.unpack(li.content, li_cursor_coords.content_lnum + 1, #li.content) }
 
+	local cursor_line = li.content[li_cursor_coords.content_lnum]
 	local offset = split_offset(li, li_cursor_coords)
 	if offset ~= nil then
-		table.insert(content_before_cursor, string.sub(li.content[li_cursor_coords.content_lnum], 1, offset))
+		table.insert(before, string.sub(cursor_line, 1, offset))
+		cursor_line = string.sub(cursor_line, offset + 1)
 	end
 
-	if #content_before_cursor == 0 then
-		content_before_cursor = { "" }
+	if cursor_line ~= "" then
+		table.insert(after, 1, cursor_line)
 	end
 
-	li.content = content_before_cursor
+	if #before == 0 then
+		before = { "" }
+	end
+	if #after == 0 then
+		after = { "" }
+	end
+
+	return before, after
 end
 
 ---@param li ListItem

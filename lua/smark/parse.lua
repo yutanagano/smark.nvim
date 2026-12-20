@@ -28,7 +28,7 @@ local function split_task_checkbox(preamble, content_line)
 end
 
 ---@param text string Text of line to pattern match
----@return table|nil list_item_shell Table containing incomplete definition of
+---@return ListItem|nil list_item_shell Table containing incomplete definition of
 ---list element if current line looks like a list element root. Nil otherwise.
 ---@return string content_line Content detected in line (excludes any preamble
 ---/ whitespace). This is always well-defined.

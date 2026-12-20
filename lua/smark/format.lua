@@ -22,6 +22,80 @@ local function repair_preamble(li_cursor_coords, li, original_preamble_len)
 	li_cursor_coords.col = li_cursor_coords.col + list_item.get_preamble_length(li) - original_preamble_len
 end
 
+---Re-derive the block's first item: keep only the rule it arrived with and
+---start its level's numbering at two. Returns the indent width the next item
+---is compared against.
+---
+---Declared ahead of its caller because Lua resolves it as an upvalue.
+---@param li ListItem
+---@param index_counter table<integer, integer>
+---@return integer num_spaces
+local function fix_first_item(li, index_counter)
+	li.indent_rules = { li.indent_rules[#li.indent_rules] }
+	li.position_number = 1
+	index_counter[1] = 2
+	return li.indent_rules[1].num_spaces
+end
+
+---Re-derive one item's indent rules and position number from the item before
+---it: the item's own indent width decides which levels it shares with its
+---predecessor, and the predecessor's rules decide what those levels look like.
+---Returns the indent width the next item is compared against.
+---
+---Declared ahead of its caller because Lua resolves it as an upvalue.
+---@param li ListItem
+---@param prev_li ListItem
+---@param prev_original_num_spaces integer|nil The indent width the previous
+---item arrived with, or nil when it carried none
+---@param index_counter table<integer, integer>
+---@return integer|nil num_spaces
+local function fix_nested_item(li, prev_li, prev_original_num_spaces, index_counter)
+	local li_original_irules = li.indent_rules[#li.indent_rules]
+	local top_level_set = false
+
+	li.indent_rules = {}
+
+	if li_original_irules.num_spaces == prev_original_num_spaces then
+		li_original_irules.num_spaces = prev_li.indent_rules[#prev_li.indent_rules].num_spaces
+	else
+		prev_original_num_spaces = li_original_irules.num_spaces
+	end
+
+	local prev_nested_ispaces = list_item.get_nested_indent_spaces(prev_li)
+	if li_original_irules.num_spaces >= prev_nested_ispaces then
+		li.indent_rules[#prev_li.indent_rules + 1] = {
+			is_ordered = li_original_irules.is_ordered,
+			num_spaces = prev_nested_ispaces,
+		}
+		li.position_number = 1
+		index_counter[#prev_li.indent_rules + 1] = 2
+		top_level_set = true
+	end
+
+	for ilevel = #prev_li.indent_rules, 1, -1 do
+		local is_ordered = prev_li.indent_rules[ilevel].is_ordered
+		local num_spaces = prev_li.indent_rules[ilevel].num_spaces
+
+		if li_original_irules.num_spaces >= num_spaces or ilevel == 1 then
+			if not top_level_set then
+				if is_ordered ~= li_original_irules.is_ordered then
+					index_counter[ilevel] = 1
+					is_ordered = li_original_irules.is_ordered
+				end
+
+				li.position_number = index_counter[ilevel]
+				index_counter[ilevel] = index_counter[ilevel] + 1
+
+				top_level_set = true
+			end
+
+			li.indent_rules[ilevel] = { is_ordered = is_ordered, num_spaces = num_spaces }
+		end
+	end
+
+	return prev_original_num_spaces
+end
+
 ---Mutate array of list items in place to enforce correct indentation and
 ---numbering. Optionally mutate cursor coordinates in place if supplied. Note
 ---that this function is called automatically whenever smark reads from the
@@ -46,54 +120,9 @@ function M.fix(block, li_cursor_coords, original_preamble_len)
 			index_counter[1] = 1
 			prev_original_num_spaces = nil
 		elseif li_index == 1 then
-			li.indent_rules = { li.indent_rules[#li.indent_rules] }
-			li.position_number = 1
-			index_counter[1] = 2
-			prev_original_num_spaces = li.indent_rules[1].num_spaces
+			prev_original_num_spaces = fix_first_item(li, index_counter)
 		else
-			local li_original_irules = li.indent_rules[#li.indent_rules]
-			local prev_li = block[li_index - 1]
-			local top_level_set = false
-
-			li.indent_rules = {}
-
-			if li_original_irules.num_spaces == prev_original_num_spaces then
-				li_original_irules.num_spaces = prev_li.indent_rules[#prev_li.indent_rules].num_spaces
-			else
-				prev_original_num_spaces = li_original_irules.num_spaces
-			end
-
-			local prev_nested_ispaces = list_item.get_nested_indent_spaces(prev_li)
-			if li_original_irules.num_spaces >= prev_nested_ispaces then
-				li.indent_rules[#prev_li.indent_rules + 1] = {
-					is_ordered = li_original_irules.is_ordered,
-					num_spaces = prev_nested_ispaces,
-				}
-				li.position_number = 1
-				index_counter[#prev_li.indent_rules + 1] = 2
-				top_level_set = true
-			end
-
-			for ilevel = #prev_li.indent_rules, 1, -1 do
-				local is_ordered = prev_li.indent_rules[ilevel].is_ordered
-				local num_spaces = prev_li.indent_rules[ilevel].num_spaces
-
-				if li_original_irules.num_spaces >= num_spaces or ilevel == 1 then
-					if not top_level_set then
-						if is_ordered ~= li_original_irules.is_ordered then
-							index_counter[ilevel] = 1
-							is_ordered = li_original_irules.is_ordered
-						end
-
-						li.position_number = index_counter[ilevel]
-						index_counter[ilevel] = index_counter[ilevel] + 1
-
-						top_level_set = true
-					end
-
-					li.indent_rules[ilevel] = { is_ordered = is_ordered, num_spaces = num_spaces }
-				end
-			end
+			prev_original_num_spaces = fix_nested_item(li, block[li_index - 1], prev_original_num_spaces, index_counter)
 		end
 
 		if li_cursor_coords ~= nil and li_cursor_coords.list_index == li_index then
@@ -103,6 +132,22 @@ function M.fix(block, li_cursor_coords, original_preamble_len)
 				li_cursor_coords.col = list_item.get_preamble_length(li)
 			end
 		end
+	end
+end
+
+---Copy rules `from` and deeper out of `li` into `reference`, which holds the
+---specs the items of the range are to be given.
+---
+---Declared ahead of its caller because Lua resolves it as an upvalue.
+---@param reference IndentRule[]
+---@param li ListItem
+---@param from integer Index of the first rule to copy
+local function copy_rules_into(reference, li, from)
+	for indent_index = from, #li.indent_rules do
+		reference[indent_index] = {
+			is_ordered = li.indent_rules[indent_index].is_ordered,
+			num_spaces = li.indent_rules[indent_index].num_spaces,
+		}
 	end
 end
 
@@ -165,24 +210,14 @@ function M.propagate_ordered_type(block, start_index, end_index, li_cursor_coord
 	for li_index = start_index - 1, 1, -1 do
 		local li = block[li_index]
 		if #li.indent_rules > #reference_indent_rules then
-			for indent_index = #reference_indent_rules + 1, #li.indent_rules do
-				table.insert(reference_indent_rules, {
-					is_ordered = li.indent_rules[indent_index].is_ordered,
-					num_spaces = li.indent_rules[indent_index].num_spaces,
-				})
-			end
+			copy_rules_into(reference_indent_rules, li, #reference_indent_rules + 1)
 		end
 	end
 
 	local preceding_li = block[start_index - 1]
 	local lookahead_li = block[end_index + 1]
 	if lookahead_li ~= nil and #lookahead_li.indent_rules > #preceding_li.indent_rules then
-		for indent_index = #preceding_li.indent_rules + 1, #lookahead_li.indent_rules do
-			reference_indent_rules[indent_index] = {
-				is_ordered = lookahead_li.indent_rules[indent_index].is_ordered,
-				num_spaces = lookahead_li.indent_rules[indent_index].num_spaces,
-			}
-		end
+		copy_rules_into(reference_indent_rules, lookahead_li, #preceding_li.indent_rules + 1)
 	end
 
 	for li_index = start_index, end_index do

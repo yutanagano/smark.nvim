@@ -35,16 +35,11 @@ function M.make_relative_to_containing_li(line_num, list_block)
 	)
 end
 
----@param list_block ListBlock
----@return integer row Absolute row of the cursor, before any edit
-function M.to_absolute_row(list_block)
-	return list_block.bounds.upper - 1 + M.get_row_relative_to_bounds(list_block.cursor, list_block.block)
-end
-
+---The cursor's row counted from the top of the block, before any edit.
 ---@param li_cursor_coords LiCursorCoords
 ---@param block ListItem[]
 ---@return integer
-function M.get_row_relative_to_bounds(li_cursor_coords, block)
+local function get_row_relative_to_bounds(li_cursor_coords, block)
 	local offset = li_cursor_coords.content_lnum
 
 	for i = 1, li_cursor_coords.list_index - 1 do
@@ -52,6 +47,12 @@ function M.get_row_relative_to_bounds(li_cursor_coords, block)
 	end
 
 	return offset
+end
+
+---@param list_block ListBlock
+---@return integer row Absolute row of the cursor, before any edit
+function M.to_absolute_row(list_block)
+	return list_block.bounds.upper - 1 + get_row_relative_to_bounds(list_block.cursor, list_block.block)
 end
 
 return M

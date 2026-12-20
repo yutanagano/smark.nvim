@@ -34,6 +34,16 @@
 ---@field separator_above boolean A blank row is needed above the block.
 ---@field separator_below boolean A blank row is needed below the block.
 
+---@class ItemRead The result of reading one list item around a row: the item,
+---its extent within the buffer it was read from, its rows as read, and the
+---preamble length of the row the read started from.
+---@field li ListItem
+---@field upper integer First row of the item
+---@field lower integer Last row of the item
+---@field source_lines string[] The item's rows, exactly as read
+---@field preamble_len integer Characters before the content on the row the read
+---started from
+
 ---@class ListItem
 ---@field indent_rules IndentRule[] Specs for each indentation level up until the current one.
 ---@field is_task boolean
@@ -49,7 +59,6 @@
 ---maximal contiguous run of buffer rows at this quote level or deeper that
 ---contains the cursor. The quote layer builds a chain of these, outermost
 ---first; the cascade walks it from innermost outward.
----@field level integer This layer's quote depth; 1 is the outermost.
 ---@field upper integer First row of the layer's range, 1-indexed.
 ---@field lower integer Last row of the layer's range, 1-indexed.
 ---@field separator_above boolean A bare blank row is needed above the layer.

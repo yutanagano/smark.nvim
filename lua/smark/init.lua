@@ -49,6 +49,25 @@ local function continue_quote(honour_col, start_insert)
 	return true
 end
 
+---Turn a list-block action into a keymap callback: read the block at the
+---cursor and run `action` on it, or run `fallback` — when supplied — if the
+---cursor is not inside a list block.
+---@param action fun(list_block: ListBlock)
+---@param fallback? fun()
+---@return fun()
+local function list_action(action, fallback)
+	return function()
+		local list_block = buffer.read_list_block_at_cursor()
+		if list_block == nil then
+			if fallback ~= nil then
+				fallback()
+			end
+			return
+		end
+		action(list_block)
+	end
+end
+
 ---Arm a visual-mode operator when the selection starts inside a list block, and
 ---fall back to Neovim's own operator otherwise.
 ---@param operator_name string
@@ -121,28 +140,16 @@ function M.setup(opts)
 	})
 end
 
-function callback.insert_newline()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		if not continue_quote(true) then
-			feedkeys("<CR>")
-		end
-		return
-	end
-
+callback.insert_newline = list_action(function(list_block)
 	local new_line_at_cursor = list_manipulation.apply_insert_newline(list_block.block, list_block.cursor)
 	write_and_keep_cursor(list_block, new_line_at_cursor)
-end
-
-function callback.insert_indent()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		feedkeys("<C-t>")
-		return
+end, function()
+	if not continue_quote(true) then
+		feedkeys("<CR>")
 	end
+end)
 
+callback.insert_indent = list_action(function(list_block)
 	list_manipulation.apply_indent(
 		list_block.block,
 		list_block.cursor.list_index,
@@ -150,16 +157,11 @@ function callback.insert_indent()
 		list_block.cursor
 	)
 	write_and_keep_cursor(list_block)
-end
+end, function()
+	feedkeys("<C-t>")
+end)
 
-function callback.insert_unindent()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		feedkeys("<C-d>")
-		return
-	end
-
+callback.insert_unindent = list_action(function(list_block)
 	list_manipulation.apply_unindent(
 		list_block.block,
 		list_block.cursor.list_index,
@@ -167,37 +169,29 @@ function callback.insert_unindent()
 		list_block.cursor
 	)
 	write_and_keep_cursor(list_block)
-end
+end, function()
+	feedkeys("<C-d>")
+end)
 
-function callback.normal_indent()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		feedkeys(string.format("%d>>", vim.v.count1))
-		return
-	end
-
+callback.normal_indent = list_action(function(list_block)
 	local start_index = list_block.cursor.list_index
 	local end_index = math.min(#list_block.block, start_index + vim.v.count1 - 1)
 
 	list_manipulation.apply_indent(list_block.block, start_index, end_index)
 	buffer.write_list_block(list_block)
-end
+end, function()
+	feedkeys(string.format("%d>>", vim.v.count1))
+end)
 
-function callback.normal_unindent()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		feedkeys(string.format("%d<<", vim.v.count1))
-		return
-	end
-
+callback.normal_unindent = list_action(function(list_block)
 	local start_index = list_block.cursor.list_index
 	local end_index = math.min(#list_block.block, start_index + vim.v.count1 - 1)
 
 	list_manipulation.apply_unindent(list_block.block, start_index, end_index)
 	buffer.write_list_block(list_block)
-end
+end, function()
+	feedkeys(string.format("%d<<", vim.v.count1))
+end)
 
 function callback.normal_indent_op()
 	local list_block = buffer.read_list_block_at_cursor()
@@ -223,64 +217,36 @@ function callback.normal_unindent_op()
 	return "g@"
 end
 
-function callback.normal_o()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		if not continue_quote(false, true) then
-			feedkeys("o")
-		end
-		return
-	end
-
+callback.normal_o = list_action(function(list_block)
 	list_manipulation.apply_normal_o(list_block.block, list_block.cursor)
 	write_and_keep_cursor(list_block, true)
 	vim.cmd("startinsert!")
-end
-
-function callback.normal_format()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		quote.canonicalize_wide_block(vim.api.nvim_win_get_cursor(0)[1])
-		return
+end, function()
+	if not continue_quote(false, true) then
+		feedkeys("o")
 	end
+end)
 
+callback.normal_format = list_action(function(list_block)
 	buffer.write_list_block(list_block)
-end
+end, function()
+	quote.canonicalize_wide_block(vim.api.nvim_win_get_cursor(0)[1])
+end)
 
-function callback.normal_ordered()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		return
-	end
-
+callback.normal_ordered = list_action(function(list_block)
 	list_manipulation.normal_toggle_ordered(list_block.block, list_block.cursor)
 	buffer.write_list_block(list_block)
-end
+end)
 
-function callback.normal_completion()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		return
-	end
-
+callback.normal_completion = list_action(function(list_block)
 	list_manipulation.normal_toggle_completion(list_block.block, list_block.cursor)
 	buffer.write_list_block(list_block)
-end
+end)
 
-function callback.normal_task()
-	local list_block = buffer.read_list_block_at_cursor()
-
-	if list_block == nil then
-		return
-	end
-
+callback.normal_task = list_action(function(list_block)
 	list_manipulation.normal_toggle_task(list_block.block, list_block.cursor)
 	buffer.write_list_block(list_block)
-end
+end)
 
 function callback.visual_indent()
 	return arm_visual_operator("visual_indent", ">")

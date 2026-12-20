@@ -44,6 +44,18 @@ local function deeper_range(block, after_index, ilevel)
 	return after_index + 1, stop
 end
 
+---Insert `new_li` below the cursor's item and step the cursor onto it.
+---
+---Declared ahead of its callers because Lua resolves it as an upvalue.
+---@param block ListItem[]
+---@param li_cursor_coords LiCursorCoords
+---@param new_li ListItem
+local function insert_item_below(block, li_cursor_coords, new_li)
+	table.insert(block, li_cursor_coords.list_index + 1, new_li)
+	li_cursor_coords.list_index = li_cursor_coords.list_index + 1
+	li_cursor_coords.content_lnum = 1
+end
+
 ---Edit block, ispec_array and li_cursor_coords in place to reflect the
 ---entry of <CR> in insert mode at the specified cursor coordinates. Only call
 ---this function after fixing format.
@@ -60,16 +72,13 @@ function M.apply_insert_newline(block, li_cursor_coords)
 		return false
 	end
 
-	local content_after_cursor = list_item.get_content_after_cursor(current_li, li_cursor_coords)
-	list_item.truncate_content_at_cursor(current_li, li_cursor_coords)
+	local content_before, content_after = list_item.split_content_at_cursor(current_li, li_cursor_coords)
+	current_li.content = content_before
 
 	local new_li = list_item.get_empty_like(current_li)
-	new_li.content = content_after_cursor
+	new_li.content = content_after
 
-	table.insert(block, li_cursor_coords.list_index + 1, new_li)
-
-	li_cursor_coords.list_index = li_cursor_coords.list_index + 1
-	li_cursor_coords.content_lnum = 1
+	insert_item_below(block, li_cursor_coords, new_li)
 
 	if li_cursor_coords.col == 0 then
 		current_li.indent_rules = {}
@@ -110,10 +119,8 @@ function M.apply_normal_o(block, li_cursor_coords)
 	end
 
 	local new_li = list_item.get_empty_like(current_li)
-	table.insert(block, li_cursor_coords.list_index + 1, new_li)
+	insert_item_below(block, li_cursor_coords, new_li)
 
-	li_cursor_coords.list_index = li_cursor_coords.list_index + 1
-	li_cursor_coords.content_lnum = 1
 	li_cursor_coords.col = list_item.get_preamble_length(new_li)
 
 	format.fix_numbering(block, li_cursor_coords)
@@ -324,10 +331,6 @@ function M.normal_toggle_completion(block, li_cursor_coords)
 		if child_li.is_task then
 			child_li.is_completed = target_completion_status
 		end
-	end
-
-	if cursor_ilevel == 1 then
-		return
 	end
 
 	format.sanitise_completion_statuses(block)

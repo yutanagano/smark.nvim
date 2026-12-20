@@ -31,6 +31,29 @@ function M.levels_left_of(line, col)
 	return M.quote_level(line:sub(1, col))
 end
 
+---Advance `pos` past one quote level's prefix: any leading whitespace, a `>`,
+---and one space after it. Reports whether a level was consumed.
+---
+---Declared ahead of its callers because Lua resolves it as an upvalue.
+---@param line string
+---@param pos integer 1-indexed position to scan from
+---@return integer pos The position after the level, or after any whitespace
+---when no level is there
+---@return boolean consumed
+local function skip_one_level(line, pos)
+	while line:sub(pos, pos):match("%s") do
+		pos = pos + 1
+	end
+	if line:sub(pos, pos) ~= ">" then
+		return pos, false
+	end
+	pos = pos + 1
+	if line:sub(pos, pos) == " " then
+		pos = pos + 1
+	end
+	return pos, true
+end
+
 ---Whether a row exists and carries content: its text with its own quote levels
 ---stripped matches `%S`. The stripped text is what counts — a bare `> `
 ---neighbour has raw `%S` (the `>`) but no content. Rows outside the buffer
@@ -67,6 +90,27 @@ local function level_buffers(rows, stack)
 		buffers[m] = buffer
 	end
 	return buffers
+end
+
+---Walk away from `cursor_row` while the neighbouring row stays at `level` or
+---deeper, and report the last row of that run. `step` is -1 upwards, +1
+---downwards.
+---
+---Declared ahead of its caller because Lua resolves it as an upvalue.
+---@param rows string[] The buffer's rows, 1-indexed
+---@param cursor_row integer 1-indexed row number of the cursor
+---@param level integer The quote level the run must hold
+---@param step integer -1 to walk up, +1 to walk down
+---@return integer bound
+local function expand_level(rows, cursor_row, level, step)
+	local bound = cursor_row
+	while true do
+		local neighbour = rows[bound + step]
+		if neighbour == nil or M.quote_level(neighbour) < level then
+			return bound
+		end
+		bound = bound + step
+	end
 end
 
 ---Build the cursor's chain of quote levels and the per-level virtual buffers:
@@ -106,27 +150,11 @@ function M.level_stack_at_cursor(rows, cursor_row, cursor_col)
 
 	local stack = {}
 	for m = 1, level do
-		local upper = cursor_row
-		while upper > 1 do
-			local prev = rows[upper - 1]
-			if prev == nil or M.quote_level(prev) < m then
-				break
-			end
-			upper = upper - 1
-		end
-
-		local lower = cursor_row
-		while lower < #rows do
-			local below = rows[lower + 1]
-			if below == nil or M.quote_level(below) < m then
-				break
-			end
-			lower = lower + 1
-		end
+		local upper = expand_level(rows, cursor_row, m, -1)
+		local lower = expand_level(rows, cursor_row, m, 1)
 
 		local parent = stack[m - 1]
 		stack[m] = {
-			level = m,
 			upper = upper,
 			lower = lower,
 			separator_above = row_has_inner_content(rows, upper - 1) and (parent == nil or upper > parent.upper),
@@ -135,6 +163,36 @@ function M.level_stack_at_cursor(rows, cursor_row, cursor_col)
 	end
 
 	return stack, level_buffers(rows, stack)
+end
+
+---Rebuild the cursor's quote block over the rows rising from below and write
+---it back, replacing buffer rows `levels[1].upper` to `last_row`. The rows
+---rising from below are canonicalised first so that rows nested deeper than
+---the cursor's level — which ride along as literal inner text — are already in
+---canonical form; the cascade's stamping then preserves that form.
+---
+---@param levels QuoteLevel[] The cursor's level chain, outermost first
+---@param buffers string[][] Per-level virtual buffers, parallel to the chain
+---@param below_rows string[] The rows rising from below into the innermost level
+---@param last_row integer Last buffer row of the replacement range, 1-indexed
+---@return integer separators_above Rows the cascade added above the block's top
+function M.write_quote_block(levels, buffers, below_rows, last_row)
+	local canonical_below = {}
+	for i, row in ipairs(below_rows) do
+		canonical_below[i] = M.canonicalize_line(row)
+	end
+
+	local indent = string.rep(" ", M.block_indent(levels[1].upper))
+	local rows = M.cascade(levels, buffers, canonical_below, indent)
+	vim.api.nvim_buf_set_lines(0, levels[1].upper - 1, last_row, false, rows)
+
+	local separators_above = 0
+	for _, level in ipairs(levels) do
+		if level.separator_above then
+			separators_above = separators_above + 1
+		end
+	end
+	return separators_above
 end
 
 ---Rebuild the cursor's whole quote block as canonicalised rows, walking the
@@ -251,34 +309,15 @@ function M.continue_quote_line(row, col)
 		return false
 	end
 
-	-- Canonicalise the rows rising from below so that rows nested deeper than the
-	-- cursor's level — which ride along as literal inner text — are already in
-	-- canonical form; the cascade's stamping then preserves that form.
-	local below_rows = buffers[#stack]
-	for i, row in ipairs(below_rows) do
-		below_rows[i] = M.canonicalize_line(row)
-	end
-
-	local indent = string.rep(" ", M.block_indent(stack[1].upper))
-	local final_rows = M.cascade(stack, buffers, below_rows, indent)
-
 	-- The stack was built on the post-split rows, where the inserted line shifted
 	-- every row below the split down by one, so the block's live-buffer range is
 	-- one row shorter at the bottom than the post-split one.
-	local wide = stack[1]
-	vim.api.nvim_buf_set_lines(0, wide.upper - 1, wide.lower - 1, false, final_rows)
+	local separators_above = M.write_quote_block(stack, buffers, buffers[#stack], stack[1].lower - 1)
 
 	-- The cascade inserts a bare separator above every level that asks for one and
 	-- each of those lands above the continuation, so the cursor drops that many
 	-- rows; the column counts the block indent the cascade leads every row with.
-	local separators_above = 0
-	for _, level in ipairs(stack) do
-		if level.separator_above then
-			separators_above = separators_above + 1
-		end
-	end
-
-	return true, { cursor_row + separators_above, #indent + #prefix }
+	return true, { cursor_row + separators_above, M.block_indent(stack[1].upper) + #prefix }
 end
 
 ---Canonicalise the whole quote block containing the cursor row by rebuilding it
@@ -294,19 +333,7 @@ function M.canonicalize_wide_block(cursor_row)
 		return
 	end
 
-	-- Canonicalise the rows rising from below so that rows nested deeper than the
-	-- cursor's level — which ride along as literal inner text — are already in
-	-- canonical form; the cascade's stamping then preserves that form.
-	local below_rows = buffers[#stack]
-	for i, row in ipairs(below_rows) do
-		below_rows[i] = M.canonicalize_line(row)
-	end
-
-	local indent = string.rep(" ", M.block_indent(stack[1].upper))
-	local final_rows = M.cascade(stack, buffers, below_rows, indent)
-
-	local wide = stack[1]
-	vim.api.nvim_buf_set_lines(0, wide.upper - 1, wide.lower, false, final_rows)
+	M.write_quote_block(stack, buffers, buffers[#stack], stack[1].lower)
 end
 
 ---@param row integer 1-indexed row number
@@ -332,20 +359,15 @@ end
 ---@param line string
 ---@return integer level Number of leading quote levels
 function M.quote_level(line)
-	local pos = 1
 	local level = 0
+	local pos = 1
 	while true do
-		while line:sub(pos, pos):match("%s") do
-			pos = pos + 1
-		end
-		if line:sub(pos, pos) ~= ">" then
+		local next_pos, consumed = skip_one_level(line, pos)
+		if not consumed then
 			break
 		end
 		level = level + 1
-		pos = pos + 1
-		if line:sub(pos, pos) == " " then
-			pos = pos + 1
-		end
+		pos = next_pos
 	end
 	return level
 end
@@ -356,15 +378,7 @@ end
 function M.strip_levels(line, k)
 	local pos = 1
 	for _ = 1, k do
-		while line:sub(pos, pos):match("%s") do
-			pos = pos + 1
-		end
-		if line:sub(pos, pos) == ">" then
-			pos = pos + 1
-			if line:sub(pos, pos) == " " then
-				pos = pos + 1
-			end
-		end
+		pos = skip_one_level(line, pos)
 	end
 	return line:sub(pos)
 end

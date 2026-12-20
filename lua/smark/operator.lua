@@ -13,10 +13,18 @@ function M.set_pending(list_block)
 	pending = list_block
 end
 
----@return ListBlock|nil
-local function take_pending()
+---@return ListBlock
+local function read_pending()
+	assert(pending ~= nil, "op called outside of list block")
 	local list_block = pending
 	pending = nil
+	return list_block
+end
+
+---@return ListBlock
+local function read_at_cursor()
+	local list_block = buffer.read_list_block_at_cursor()
+	assert(list_block ~= nil, "op called outside of list block")
 	return list_block
 end
 
@@ -57,13 +65,6 @@ local function visual_motion_range(list_block)
 	return start_index, end_index
 end
 
----@return ListBlock
-local function read_pending()
-	local list_block = take_pending()
-	assert(list_block ~= nil, "op called outside of list block")
-	return list_block
-end
-
 function M.normal_indent()
 	local list_block = read_pending()
 	local start_index, end_index = pending_motion_range(list_block)
@@ -80,55 +81,41 @@ function M.normal_unindent()
 	buffer.write_list_block(list_block)
 end
 
-function M.visual_indent()
-	local list_block = buffer.read_list_block_at_cursor()
-	assert(list_block ~= nil, "op called outside of list block")
-	local start_index, end_index = visual_motion_range(list_block)
+---Wrap a visual-mode mutation as an operatorfunc callback: read the block at
+---the selection, hand its item range to `mutate`, and write the block back.
+---@param mutate fun(list_block: ListBlock, start_index: integer, end_index: integer)
+---@return fun()
+local function visual_action(mutate)
+	return function()
+		local list_block = read_at_cursor()
+		local start_index, end_index = visual_motion_range(list_block)
+		mutate(list_block, start_index, end_index)
+		buffer.write_list_block(list_block)
+	end
+end
 
+M.visual_indent = visual_action(function(list_block, start_index, end_index)
 	for _ = 1, vim.v.count1 do
 		list_manipulation.apply_indent(list_block.block, start_index, end_index)
 	end
+end)
 
-	buffer.write_list_block(list_block)
-end
-
-function M.visual_unindent()
-	local list_block = buffer.read_list_block_at_cursor()
-	assert(list_block ~= nil, "op called outside of list block")
-	local start_index, end_index = visual_motion_range(list_block)
-
+M.visual_unindent = visual_action(function(list_block, start_index, end_index)
 	for _ = 1, vim.v.count1 do
 		list_manipulation.apply_unindent(list_block.block, start_index, end_index)
 	end
+end)
 
-	buffer.write_list_block(list_block)
-end
-
-function M.visual_toggle_ordered()
-	local list_block = buffer.read_list_block_at_cursor()
-	assert(list_block ~= nil, "op called outside of list block")
-	local start_index, end_index = visual_motion_range(list_block)
-
+M.visual_toggle_ordered = visual_action(function(list_block, start_index, end_index)
 	list_manipulation.visual_toggle_ordered(list_block.block, start_index, end_index, list_block.cursor)
-	buffer.write_list_block(list_block)
-end
+end)
 
-function M.visual_toggle_completion()
-	local list_block = buffer.read_list_block_at_cursor()
-	assert(list_block ~= nil, "op called outside of list block")
-	local start_index, end_index = visual_motion_range(list_block)
-
+M.visual_toggle_completion = visual_action(function(list_block, start_index, end_index)
 	list_manipulation.visual_toggle_completion(list_block.block, start_index, end_index, list_block.cursor)
-	buffer.write_list_block(list_block)
-end
+end)
 
-function M.visual_toggle_task()
-	local list_block = buffer.read_list_block_at_cursor()
-	assert(list_block ~= nil, "op called outside of list block")
-	local start_index, end_index = visual_motion_range(list_block)
-
+M.visual_toggle_task = visual_action(function(list_block, start_index, end_index)
 	list_manipulation.visual_toggle_task(list_block.block, start_index, end_index, list_block.cursor)
-	buffer.write_list_block(list_block)
-end
+end)
 
 return M
