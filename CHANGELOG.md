@@ -5,11 +5,12 @@
       are canonicalised to the `-` and `N.` flavours on format
 - [x] Support intelligent auto-completion and handling of quote blocks. List
       auto-completion also works as expected inside quote blocks.
-- [ ] Smark should intelligently infer whether a new list item should be a task
-      list item or not
-- [x] Prose text directly below a list item should only be considered part of
-      the list item contents if the prose text is indented at least with one
-      space
+- [x] Make multiline list item handling configurable with the new
+      `multiline_requires_whitespace` option: when enabled, prose text directly
+      below a list item is only considered part of the list item contents if it
+      starts with at least one whitespace character
+- [x] Fix bug where indenting a list block inserted the separator blank row
+      above the block instead of below it
 - [ ] Fix behaviour of \<CR\> on an empty list item in list blocks that have the
       root item high up (it should return out of the list block, instead of
       demoting the whole list block which is what happens currently)
